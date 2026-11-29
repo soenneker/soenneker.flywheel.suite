@@ -39,6 +39,10 @@
             {
                 <DropdownItem Clicked="ViewExecution" CloseOnSelect="true" Role="menuitem">View latest execution</DropdownItem>
             }
+            @if (ManageRequested.HasDelegate)
+            {
+                <DropdownItem Clicked="() => ManageRequested.InvokeAsync()" CloseOnSelect="true" Role="menuitem">Manage definition</DropdownItem>
+            }
             @if (!IsDefinition && State is "Queued" or "Scheduled" or "Running" or "Waiting" or "Cancelling")
             {
                 <DropdownItem Clicked="Cancel" Disabled="@(_busy || CancelRequested || State == "Cancelling")" Variant="destructive" CloseOnSelect="true" Role="menuitem">

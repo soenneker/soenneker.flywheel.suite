@@ -8,6 +8,7 @@ namespace Soenneker.Flywheel.Dashboard.Pages.Manual;
 public partial class ManualJobs
 {
     private List<ManualJobView>? _jobs;
+    private string? _managedDefinitionId;
     private string? _error;
     private string? _loadError;
     private string _search = "";

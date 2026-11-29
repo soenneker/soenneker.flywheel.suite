@@ -23,6 +23,8 @@ public partial class JobActions
     [Parameter] public bool IsDefinition { get; set; }
     /// <summary>Starts a fresh execution for a definition, or overrides running a completed job again.</summary>
     [Parameter] public EventCallback RunRequested { get; set; }
+    /// <summary>Opens the management controls for a job definition.</summary>
+    [Parameter] public EventCallback ManageRequested { get; set; }
     /// <summary>Refreshes the containing view after a mutation or stale-state conflict.</summary>
     [Parameter] public EventCallback Changed { get; set; }
 
