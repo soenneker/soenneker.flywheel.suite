@@ -5,21 +5,13 @@ namespace Soenneker.Flywheel.Redis;
 
 internal sealed partial class RedisStoreReader
 {
-#if LIBRARIAN_REDIS_HASH_BATCHES
-    internal static bool PackedControl => true;
     private const string FormatField = "FORMAT";
     private Func<LibrarianBatch, CancellationToken, ValueTask<bool>>? _commit;
     internal ValueTask<bool> Commit(LibrarianBatch batch, CancellationToken token) =>
         (_commit ??= Database.CreateHashBatchExecutor("flywheel.control"))(batch, token);
-#else
-    internal static bool PackedControl => false;
-    private const string FormatField = "json";
-    internal ValueTask<bool> Commit(LibrarianBatch batch, CancellationToken token) => Database.Execute(batch, token);
-#endif
-    private RedisKey ControlKey(string id) => PackedControl ? PackedKey : _prefix + "flywheel.control:document:" + id.ToUpperInvariant();
     private string PackedKey => _packedKey ??= _prefix + "flywheel.control:fields";
     private string? _packedKey;
-    private static RedisValue ControlField(string id) => PackedControl ? id.ToUpperInvariant() : "json";
+    private static RedisValue ControlField(string id) => id.ToUpperInvariant();
 
     internal async ValueTask<string?> Control(string id, CancellationToken token)
     {

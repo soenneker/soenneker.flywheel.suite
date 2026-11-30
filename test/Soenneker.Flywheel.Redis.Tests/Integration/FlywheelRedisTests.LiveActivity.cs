@@ -6,11 +6,77 @@ using Soenneker.Flywheel.Communication.Dtos;
 using Soenneker.Flywheel.Communication.Enums;
 using Soenneker.Flywheel.Communication.Responses;
 using System.Threading;
+using System.Globalization;
+using Soenneker.Librarian.Redis;
 
 namespace Soenneker.Flywheel.Redis.Tests;
 
 public sealed partial class FlywheelRedisTests
 {
+    [Test]
+    public ValueTask HistoryRangeCrossesCounterPagesAndExcludesItsEnd(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        await using var database = OpenLibrarian(db, ns);
+        long now = (await database.GetServerTime(ct)).ToUnixTimeMilliseconds();
+        long hour = now / 3600000 * 3600000 - 3600000;
+        long expiry = now + 3600000;
+        string earlier = "history-" + (hour - 3600000).ToString(CultureInfo.InvariantCulture);
+        string later = "history-" + hour.ToString(CultureInfo.InvariantCulture);
+        RedisCounterIncrement[] values =
+        [
+            new(earlier, 11 * 6 + JobState.Cancelled.Value, 2, expiry),
+            new(later, JobState.Waiting.Value, 3, expiry),
+            new(later, 6 + JobState.Succeeded.Value, 4, expiry)
+        ];
+        Check(await database.ExecuteCounterBatch(new([]), "flywheel.control", values, ct), "Counter seed failed");
+        var points = await store.GetHistory(DateTimeOffset.FromUnixTimeMilliseconds(hour - 300000),
+            DateTimeOffset.FromUnixTimeMilliseconds(hour + 300000), ct);
+        Check(points.Count == 2 && points[0].Cancelled == 2 && points[1].Waiting == 3 && points.Sum(p => p.Succeeded) == 0,
+            "A range across the hour boundary lost a slot or included its exclusive end");
+    }));
+
+    [Test]
+    public ValueTask ConcurrentFinishesCountEachTransitionOnce(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        await using var peer = new RedisJobStore(_ => Task.FromResult(db), ns);
+        const int count = 12;
+        var leases = new JobLease[count];
+        for (int i = 0; i < count; i++)
+        {
+            await store.Enqueue(Request(), ct);
+            leases[i] = await store.Claim("worker", TimeSpan.FromMinutes(1), ct) ?? throw new Exception("Claim failed");
+        }
+        var commits = await Task.WhenAll(leases.SelectMany(lease => new[]
+        {
+            store.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, ct),
+            peer.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, ct)
+        }));
+        Check(commits.Count(v => v) == count, "A lease finished more than once");
+        foreach (var points in new[] { await peer.GetHistory(ct), await peer.GetLiveActivity(ct) })
+            Check(points.Sum(p => p.Scheduled) == count && points.Sum(p => p.Running) == count &&
+                points.Sum(p => p.Succeeded) == count, "History counted a rejected or missed a committed transition");
+    }));
+
+    [Test]
+    public ValueTask CompletionUsesPrimaryTimeWhenTheEstimatedBucketIsWrong(CancellationToken cancellationToken) => new(WithStore(async (store, db, ns) =>
+    {
+        await store.Enqueue(Request(), cancellationToken: cancellationToken);
+        JobLease lease = await store.Claim("worker", TimeSpan.FromMinutes(1), cancellationToken: cancellationToken)
+            ?? throw new Exception("Job was not claimed");
+        var offset = typeof(Soenneker.Flywheel.Core.Stores.Librarian.LibrarianJobStore).GetField("_serverClockOffset",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        long observed = (long)offset.GetValue(store)!;
+        offset.SetValue(store, observed + (long)TimeSpan.FromHours(2).TotalMilliseconds);
+        Check(await store.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, cancellationToken), "Completion used the wrong lease time");
+        var points = await store.GetLiveActivity(cancellationToken);
+        Check(points.Sum(p => p.Scheduled) == 1 && points.Sum(p => p.Running) == 1 && points.Sum(p => p.Succeeded) == 1,
+            "Clock skew lost a transition");
+        await using var database = OpenLibrarian(db, ns);
+        long primaryNow = (await database.GetServerTime(cancellationToken)).ToUnixTimeMilliseconds();
+        long completedAt = (await store.Get(lease.Job.Id, cancellationToken))!.CompletedAt;
+        Check(completedAt >= lease.Job.StartedAt && completedAt <= primaryNow, "Completion timestamp drifted from the Redis primary");
+    }));
+
     [Test]
     public ValueTask LiveActivityPrunesDocumentsOutsideItsVisibleWindow(CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
     {

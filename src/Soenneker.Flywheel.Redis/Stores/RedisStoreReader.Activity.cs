@@ -8,22 +8,20 @@ namespace Soenneker.Flywheel.Redis;
 internal sealed partial class RedisStoreReader
 {
     private const string ChangedFeedScript = """
-        local tip = redis.call('HGET', KEYS[#KEYS], ARGV[#KEYS])
-        if tip == (ARGV[#KEYS+1] or false) then return false end
-        if KEYS[1] == KEYS[#KEYS] then return redis.call('HMGET', KEYS[1], unpack(ARGV, 1, #KEYS)) end
-        local rows = {}
-        for i = 1, #KEYS-1 do rows[i] = redis.call('HGET', KEYS[i], ARGV[i]) end
-        rows[#KEYS] = tip
-        return rows
+        local last = tonumber(ARGV[1]) + 1
+        local tip = redis.call('HGET', KEYS[1], ARGV[last])
+        if tip == (ARGV[last+1] or false) then return false end
+        return redis.call('HMGET', KEYS[1], unpack(ARGV, 2, last))
         """;
 
     private RedisKey[]? _feedKeys;
 
     internal async ValueTask<string?[]?> ChangedFeed(string[] ids, string? tip, CancellationToken token)
     {
-        var keys = _feedKeys ??= Array.ConvertAll(ids, ControlKey);
-        RedisValue[] args = new RedisValue[ids.Length + (tip is null ? 0 : 1)];
-        for (int i = 0; i < ids.Length; i++) args[i] = ControlField(ids[i]);
+        var keys = _feedKeys ??= [PackedKey];
+        RedisValue[] args = new RedisValue[1 + ids.Length + (tip is null ? 0 : 1)];
+        args[0] = ids.Length;
+        for (int i = 0; i < ids.Length; i++) args[i+1] = ControlField(ids[i]);
         if (tip is not null) args[^1] = tip;
         IDatabase store = await database(token).ConfigureAwait(false);
         RedisResult reply = await store.ScriptEvaluateAsync(ChangedFeedScript, keys, args).WaitAsync(token).ConfigureAwait(false);
@@ -41,7 +39,7 @@ internal sealed partial class RedisStoreReader
 
     internal async ValueTask<(bool Complete, (long Running, long Failed, long Succeeded, long Recurring) Result)> DashboardCounts(CancellationToken token)
     {
-        var keys = _dashboardCountKeys ??= [ControlKey("format"), _prefix + "flywheel.jobs:ids",
+        var keys = _dashboardCountKeys ??= [PackedKey, _prefix + "flywheel.jobs:ids",
             _prefix + "flywheel.jobs:schema", StateBucket(JobState.Running), StateBucket(JobState.DeadLettered),
             StateBucket(JobState.Succeeded), _prefix + "flywheel.schedules:ids"];
         IDatabase store = await database(token).ConfigureAwait(false);
@@ -66,7 +64,7 @@ internal sealed partial class RedisStoreReader
     internal async ValueTask<long?> Count(string container, string? path, object? minimum, object? maximum, CancellationToken token)
     {
         string prefix = _prefix + container + ":";
-        RedisKey format = ControlKey("format");
+        RedisKey format = PackedKey;
         RedisKey[] keys = path is null ? [format, prefix + "ids"] : [format, prefix + "ids", prefix + "schema", prefix + "index:" + path];
         RedisValue[] args = path is null ? [] : [path, minimum is null ? "-" : "[" + RedisIndexValue.Encode(minimum) + "!",
             maximum is null ? "+" : "[" + RedisIndexValue.Encode(maximum) + "!~"];
@@ -94,14 +92,8 @@ internal sealed partial class RedisStoreReader
             if redis.call('SISMEMBER', KEYS[k+1], 'key') == 0 then return 1 end
             return redis.call('ZLEXCOUNT', KEYS[k+2], '-', ARGV[7])
         end
-        local revisions
-        if KEYS[1] == KEYS[14] then
-            revisions = redis.call('HMGET', KEYS[1], unpack(ARGV, 8))
-            table.insert(revisions, 1, format)
-        else
-            revisions = {format}
-            for i = 14, #KEYS do revisions[#revisions+1] = redis.call('HGET', KEYS[i], ARGV[i-6]) end
-        end
+        local revisions = redis.call('HMGET', KEYS[1], unpack(ARGV, 8))
+        table.insert(revisions, 1, format)
         return {pending, queued, running, prune(6), prune(9), redis.call('HGET', KEYS[12], 'json'),
             redis.call('HGET', KEYS[13], 'json'), revisions}
         """;
@@ -112,12 +104,12 @@ internal sealed partial class RedisStoreReader
     internal async ValueTask<LibrarianActivitySnapshot?> Activity(string queuedThrough, long liveThrough, string? sampleId, string? idleId,
         string[] controls, CancellationToken token)
     {
-        var fixedKeys = _activityKeys ??= [ ControlKey("format"), _prefix + "flywheel.jobs:ids",
+        var fixedKeys = _activityKeys ??= [ PackedKey, _prefix + "flywheel.jobs:ids",
             _prefix + "flywheel.jobs:schema", _prefix + "flywheel.jobs:index:value.state", _prefix + "flywheel.jobs:index:scheduledOrder" ];
         RedisKey[] keys = fixedKeys;
         if (sampleId is not null)
         {
-            keys = new RedisKey[12 + controls.Length];
+            keys = new RedisKey[13];
             fixedKeys.CopyTo(keys, 0);
             keys[5] = _prefix + "flywheel.live:ids";
             keys[6] = _prefix + "flywheel.live:schema";
@@ -127,7 +119,6 @@ internal sealed partial class RedisStoreReader
             keys[10] = _prefix + "flywheel.samples:index:key";
             keys[11] = _prefix + "flywheel.samples:document:" + sampleId.ToUpperInvariant();
             keys[12] = _prefix + "flywheel.idle:document:" + idleId!.ToUpperInvariant();
-            for (int i = 1; i < controls.Length; i++) keys[12+i] = ControlKey(controls[i]);
         }
         IDatabase store = await database(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();

@@ -33,6 +33,15 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         foreach ((string id, string? value) in _writes) writes.Add(new LibrarianWrite(Name, id, value));
     }
+    internal void AddScannedWriteConditions(List<LibrarianCondition> conditions)
+    {
+        foreach (string id in _writes.Keys)
+        {
+            if (_reads.TryGetValue(id, out string? raw) || _prefetched?.TryGetValue(id, out raw) == true)
+                conditions.Add(new LibrarianCondition(Name, id, raw));
+        }
+    }
+
     public void AddJobChanges(HashSet<JobChange> changes, string kind)
     {
         foreach (var (key, id) in _ids)

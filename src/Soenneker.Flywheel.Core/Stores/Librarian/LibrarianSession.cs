@@ -6,6 +6,7 @@ namespace Soenneker.Flywheel.Core.Stores.Librarian;
 
 internal sealed class LibrarianSession
 {
+    internal List<(long Timestamp, int State)>? CounterIncrements;
     internal int? ClaimPending;
     internal bool? ClaimOrdered;
     internal string[]? ClaimHead;

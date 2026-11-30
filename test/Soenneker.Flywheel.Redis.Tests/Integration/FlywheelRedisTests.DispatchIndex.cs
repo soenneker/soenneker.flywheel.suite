@@ -74,6 +74,21 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask EmptyClaimProofChecksDirectLibrarianWrites(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        string id = await store.Enqueue(Request(), ct);
+        await using var database = OpenLibrarian(db, ns);
+        var jobs = await database.GetContainer("flywheel.jobs", ct);
+        string scheduled = (await jobs.GetItem(DocumentId(id), ct))!;
+        await store.Claim("worker", TimeSpan.FromMinutes(1), ct);
+        Check(await store.Claim("idle", TimeSpan.FromMinutes(1), ct) is null, "Expected an empty queue");
+        await jobs.UpdateItemStrict(DocumentId(id), scheduled, ct);
+        try { await store.Claim("idle", TimeSpan.FromMinutes(1), ct); }
+        catch (System.IO.InvalidDataException ex) when (ex.Message.StartsWith("Required dispatch metadata is missing", StringComparison.Ordinal)) { return; }
+        throw new Exception("A cached empty result hid a change to the jobs container.");
+    }));
+
+    [Test]
     public ValueTask MissingDispatchMetadataFailsInsteadOfSilentlySkippingWork(CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
     {
         await store.Enqueue(Request(), cancellationToken: cancellationToken);
