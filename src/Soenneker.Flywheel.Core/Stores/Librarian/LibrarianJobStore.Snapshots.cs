@@ -23,7 +23,7 @@ public abstract partial class LibrarianJobStore
         [System.Runtime.CompilerServices.CallerMemberName] string operation = "") where T : class
     {
         return Mutate(token, async _ => await table(Session).Get(id), lane: _readers, pointReadsOnly: true,
-            probe: SupportsDocumentSnapshots ? Snapshot : null, operation: operation);
+            probe: SupportsDocumentSnapshots ? Snapshot : null, needsTime: false, operation: operation);
 
         async ValueTask<(bool Complete, T? Result)> Snapshot(CancellationToken ct)
         {
@@ -39,7 +39,17 @@ public abstract partial class LibrarianJobStore
     }
 
     private static readonly string[] FormatId = ["format"];
+    private static readonly string[] JobsControls = ["format", "flywheel.jobs"];
+    private static readonly string[] ServerControls = ["format", "flywheel.nodes", "flywheel.jobs"];
+    private static readonly string[] NodesControls = ["format", "flywheel.nodes"];
+    private static readonly string[] LiveControls = ["format", "revision", "flywheel.live", "flywheel.samples"];
+    private static readonly string[] HistoryControls = ["format", "flywheel.history"];
+    private static readonly string[] ManualControls = ["format", "flywheel.manualJobs"];
+    private static readonly string[] ScheduleControls = ["format", "flywheel.schedules"];
     private static readonly string[] RenewalTables = ["flywheel.jobs", "flywheel.running"];
+    private static readonly string[] JobTable = ["flywheel.jobs"];
+    private static readonly string[] NodeTable = ["flywheel.nodes"];
+    private static readonly string[] QueueTables = ["flywheel.jobs", "flywheel.dispatch"];
     private static readonly string[] AppendLogTables = ["flywheel.jobs", "flywheel.logs"];
     private static readonly string[] FinishTables = ["flywheel.jobs", "flywheel.running", "flywheel.dispatch", "flywheel.dependents"];
     private static readonly string[] TerminalFinishTables = ["flywheel.jobs", "flywheel.running", "flywheel.dependents"];
@@ -48,15 +58,17 @@ public abstract partial class LibrarianJobStore
     private async ValueTask<string?[]> ReadJobDocuments(string[] controls, string[] jobTables, string jobId, long? transitionAt, string? feed, CancellationToken ct)
     {
         string id = _stringIds.Get(jobId);
-        int extra = controls.Length + jobTables.Length;
+        int jobOffset = controls.Length + (feed is null ? 0 : 1);
+        int extra = jobOffset + jobTables.Length;
         bool prefetchRank = transitionAt.HasValue && jobTables != TerminalFinishTables;
-        int length = extra + (transitionAt.HasValue ? 2 : 0) + (prefetchRank ? 1 : 0) + (feed is null ? 0 : 1);
+        int length = extra + (transitionAt.HasValue ? 2 : 0) + (prefetchRank ? 1 : 0);
         var containers = new string[length];
         var ids = new string[length];
-        Array.Fill(containers, Control, 0, controls.Length);
+        Array.Fill(containers, Control, 0, jobOffset);
         controls.CopyTo(ids, 0);
-        jobTables.CopyTo(containers, controls.Length);
-        Array.Fill(ids, id, controls.Length, jobTables.Length);
+        if (feed is not null) ids[controls.Length] = feed;
+        jobTables.CopyTo(containers, jobOffset);
+        Array.Fill(ids, id, jobOffset, jobTables.Length);
         if (transitionAt is long now)
         {
             int shard = Shard(jobId);
@@ -70,12 +82,12 @@ public abstract partial class LibrarianJobStore
                 ids[extra + 2] = _metadata.Id("queueBack");
             }
         }
-        if (feed is not null) { containers[^1] = Control; ids[^1] = feed; }
         var values = await ReadDocuments(containers, ids, ct).NoSync();
+        if (feed is not null) Session.FeedValue = values[controls.Length];
         foreach (ILibrarianTable table in Session.Tables)
         {
             int index = Array.IndexOf(jobTables, table.Name);
-            if (index >= 0) table.SeedRead(id, values[controls.Length + index]);
+            if (index >= 0) table.SeedRead(id, values[jobOffset + index]);
         }
         if (transitionAt.HasValue)
         {

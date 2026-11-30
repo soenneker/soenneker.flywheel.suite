@@ -90,8 +90,8 @@ public static class RedisContentionBenchmark
             finally
             {
                 foreach (var store in stores) await store.DisposeAsync();
-                IServer server = connection.GetServer((await db.IdentifyEndpointAsync("flywheel:{" + ns + "}:containers:"))!);
-                await foreach (RedisKey key in server.KeysAsync(pattern: "flywheel:{" + ns + "}:containers:*")) await db.KeyDeleteAsync(key);
+                IServer server = connection.GetServer((await db.IdentifyEndpointAsync(FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:"))!);
+                await foreach (RedisKey key in server.KeysAsync(pattern: FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:*")) await db.KeyDeleteAsync(key);
             }
         }
         async Task Loop(TimeSpan interval, Func<CancellationToken, Task> action)

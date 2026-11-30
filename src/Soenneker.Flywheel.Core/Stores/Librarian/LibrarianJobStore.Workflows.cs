@@ -188,7 +188,7 @@ public abstract partial class LibrarianJobStore
                 records.Any(j => j!.State == JobState.DeadLettered) ? "Failed" :
                 records.Any(j => j!.State == JobState.Cancelled && !j.DependencySkipped) ? "Cancelled" : "Succeeded";
             return new(workflow.Id, status, completed, steps.Length, steps);
-        });
+        }, pointReadsOnly: true);
     }
 
     private async Task<List<JobRecord>> RetainWorkflowMembers(List<JobRecord> candidates, long now, List<string> continuing)

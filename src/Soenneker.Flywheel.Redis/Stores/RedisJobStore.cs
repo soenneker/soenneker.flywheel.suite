@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Soenneker.Flywheel.Core.Stores.Librarian;
 using Soenneker.Librarian.Redis;
+using Soenneker.Librarian.Abstractions;
+using Soenneker.Librarian.Abstractions.Transactions;
 using Soenneker.Redis.Client.Abstract;
 using StackExchange.Redis;
 using Soenneker.Flywheel.Core.Options;
@@ -22,6 +24,20 @@ public sealed class RedisJobStore : LibrarianJobStore
         _reader!.Count(container, path, minimum, maximum, token);
 
     protected override bool SupportsDocumentSnapshots => _reader is not null;
+    protected override ValueTask<bool> ExecuteBatch(LibrarianBatch batch, CancellationToken token) =>
+        _reader is null ? base.ExecuteBatch(batch, token) : _reader.Commit(batch, token);
+    protected override ValueTask<string?> ReadControl(ILibrarianContainer control, string id, CancellationToken token) =>
+        _reader is not null && RedisStoreReader.PackedControl ? _reader.Control(id, token) : base.ReadControl(control, id, token);
+    protected override ValueTask<string?[]> ReadControls(ILibrarianContainer control, string[] ids, CancellationToken token) =>
+        _reader is not null && RedisStoreReader.PackedControl ? _reader.Controls(ids, token) : base.ReadControls(control, ids, token);
+    protected override ValueTask<string?[]?> ReadChangedFeed(ILibrarianContainer control, string[] keys, string? tip,
+        bool previouslyChanged, CancellationToken token) =>
+        previouslyChanged && _reader is not null ? _reader.ChangedFeed(keys, tip, token)
+            : base.ReadChangedFeed(control, keys, tip, previouslyChanged, token);
+    protected override ValueTask<(bool Complete, (long Running, long Failed, long Succeeded, long Recurring) Result)> ProbeDashboardCounts(CancellationToken token) =>
+        _reader!.DashboardCounts(token);
+    protected override void ObserveClaimHeadDepth(int depth) => _reader?.SetHeadDepth(depth);
+    protected override void ObserveScheduledDocument(string documentId) => _reader?.RememberScheduled(documentId);
     protected override ValueTask<string?[]> ReadDocuments(string[] containers, string[] ids, CancellationToken token) =>
         _reader!.Documents(containers, ids, token);
 

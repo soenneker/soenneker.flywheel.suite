@@ -15,7 +15,7 @@ public abstract partial class LibrarianJobStore
         if (request.IdempotencyKey is not null || request.Delay != TimeSpan.Zero)
             throw new ArgumentException("Manual definitions cannot have a delay or idempotency key.");
         JobRecord job = Create(request);
-        return Mutate(cancellationToken, async _ => await _manualJobs.TryAdd(id, new ManualJob(job)).NoSync());
+        return Mutate(cancellationToken, async _ => await _manualJobs.TryAdd(id, new ManualJob(job)).NoSync(), pointReadsOnly: true, needsTime: false);
     }
 
     public Task<string?> RunManual(string id, CancellationToken cancellationToken = default)
@@ -27,7 +27,7 @@ public abstract partial class LibrarianJobStore
             string executionId = await Insert(definition.Job with { Id = Guid.NewGuid().ToString("N"), ManualJobId = id }, 0, now);
             await _manualJobs.Set(id, definition with { LastExecutionId = executionId, LastExecutionStatus = null }).NoSync();
             return executionId;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<IReadOnlyList<ManualJobView>> ListManual(int count = 50, CancellationToken cancellationToken = default)
@@ -48,6 +48,6 @@ public abstract partial class LibrarianJobStore
                     definition.LastExecutionId, execution?.DisplayState(now) ?? definition.LastExecutionStatus));
             }
             return result;
-        });
+        }, controlIds: ManualControls);
     }
 }

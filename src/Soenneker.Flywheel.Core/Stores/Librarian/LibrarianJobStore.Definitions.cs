@@ -64,7 +64,7 @@ public abstract partial class LibrarianJobStore
             if (s.CoalesceOccurrences == coalesceOccurrences) return true;
             await _schedules.Set(id, s with { CoalesceOccurrences = coalesceOccurrences, Revision = s.Revision + 1 });
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, needsTime: false);
     }
 
     public Task<bool> DeleteRecurring(string id, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -76,7 +76,7 @@ public abstract partial class LibrarianJobStore
             if (s is null || s.Job.IsSystem || expectedRevision is { } revision && revision != s.Revision) return false;
             await _schedules.Remove(id);
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, needsTime: false);
     }
 
     public async Task<EnqueueRequest?> GetManualDefinition(string id, CancellationToken cancellationToken = default)
@@ -98,7 +98,7 @@ public abstract partial class LibrarianJobStore
             if (existing is null || existing.Job.IsSystem) return false;
             await _manualJobs.Set(id, existing with { Job = job });
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, needsTime: false);
     }
 
     public Task<bool> DeleteManual(string id, CancellationToken cancellationToken = default)
@@ -110,6 +110,6 @@ public abstract partial class LibrarianJobStore
             if (existing is null || existing.Job.IsSystem) return false;
             await _manualJobs.Remove(id);
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, needsTime: false);
     }
 }

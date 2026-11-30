@@ -112,9 +112,12 @@ public abstract partial class LibrarianJobStore
         {
             JobRecord? job = await Owned(lease, now);
             if (job is null) return false;
-            await Save(job with { Progress = percentage, ProgressMessage = message, ProgressUpdatedAt = now }, now, job);
+            var updated = job with { Progress = percentage, ProgressMessage = message, ProgressUpdatedAt = now, UpdatedAt = now };
+            // Save also migrates the inline payload of a legacy running job.
+            if (job.Payload.Length != 0) await Save(updated, now, job);
+            else await _jobs.Set(job.Id, updated);
             return true;
-        });
+        }, pointReadsOnly: true, jobId: lease.Job.Id, jobTables: JobTable);
     }
 
     private async Task PruneServers(long now, int take)
@@ -152,7 +155,7 @@ public abstract partial class LibrarianJobStore
             if (previous.ExpiresAt > 0) FlywheelStorageMetrics.HeartbeatAge.Record(Math.Max(0, now - previous.ExpiresAt + milliseconds));
             await _nodes.Set(node, new Node(now + milliseconds, workers) { WorkerHistory = history, Pools = capacities }).NoSync();
             return true;
-        }, lane: _heartbeats);
+        }, lane: _heartbeats, controlIds: ServerControls, jobId: node, jobTables: NodeTable);
     }
 
     private async ValueTask<ServerWorkerHistoryPoint[]> SampleWorkerHistory(string node, long now, long expiresAt,
@@ -210,14 +213,14 @@ public abstract partial class LibrarianJobStore
                 foreach (var entry in nodes) result.Add(await Server(entry.Key, entry.Value, now));
             }
             return result;
-        });
+        }, controlIds: ServerControls);
     }
 
     public Task<WorkerServerView?> GetServer(string node, CancellationToken cancellationToken = default)
     {
         ValidateId(node);
         return ReadSnapshot<WorkerServerView?>(cancellationToken, async now =>
-            (await _nodes.GetEntry(node)) is { Value: var data } && data.ExpiresAt > now ? await Server(node, data, now, includeHistory: true) : null);
+            (await _nodes.GetEntry(node)) is { Value: var data } && data.ExpiresAt > now ? await Server(node, data, now, includeHistory: true) : null, controlIds: JobsControls);
     }
 
     public Task<int> GetServerCount(CancellationToken cancellationToken = default) =>
@@ -231,11 +234,18 @@ public abstract partial class LibrarianJobStore
         return (count.Complete, checked((int)count.Result));
     }
 
-    public Task<int> GetTotalWorkerCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async now => (await _nodes.Range("value.expiresAt", minimum: now + 1)).Sum(n => n.Value.Workers));
+    public async Task<int> GetTotalWorkerCount(CancellationToken cancellationToken = default) =>
+        (await GetServerCapacity(cancellationToken)).Workers;
+
+    public Task<(int Servers, int Workers)> GetServerCapacity(CancellationToken cancellationToken = default) =>
+        ReadSnapshot(cancellationToken, async now =>
+        {
+            var nodes = await _nodes.Range("value.expiresAt", minimum: now + 1);
+            return (nodes.Count, nodes.Sum(n => n.Value.Workers));
+        }, controlIds: NodesControls);
 
     private Task<long> StateCount(JobState state, CancellationToken ct, [System.Runtime.CompilerServices.CallerMemberName] string operation = "") =>
-        Mutate(ct, async _ => (long)await _jobs.Count("state", state.Value), lane: _readers, operation: operation,
+        Mutate(ct, async _ => (long)await _jobs.Count("state", state.Value), lane: _readers, operation: operation, controlIds: JobsControls, needsTime: false,
             probe: SupportsDocumentSnapshots ? token => ProbeCount(_jobs.Name, "value.state", state.Value, state.Value, token) : null);
 
     public Task<long> GetSucceededCount(CancellationToken cancellationToken = default) =>

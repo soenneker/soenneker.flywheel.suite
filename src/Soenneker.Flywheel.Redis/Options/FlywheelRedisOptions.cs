@@ -3,6 +3,15 @@ namespace Soenneker.Flywheel.Redis;
 /// <summary>All keys share a Redis Cluster hash slot. Use a dedicated namespace and a persistence-enabled Redis deployment.</summary>
 public sealed class FlywheelRedisOptions
 {
+    /// <summary>Returns the physical Redis prefix for the storage layout used by this build.</summary>
+    public static string StoragePrefix(string keyPrefix)
+    {
+#if LIBRARIAN_REDIS_HASH_BATCHES
+        return keyPrefix + ".v6";
+#else
+        return keyPrefix;
+#endif
+    }
     /// <summary>Redis connection string used by the storage provider.</summary>
     public string ConnectionString { get; set; } = "localhost:6379";
     /// <summary>Prefix isolating this host's Redis data from other Flywheel deployments.</summary>

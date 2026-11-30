@@ -248,6 +248,12 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         return true;
     }
 
+    public void RemoveScannedEntry(TKey key)
+    {
+        if (!_scanned) throw new InvalidOperationException("Removing a scanned entry requires a table revision check.");
+        _writes[Id(key)] = null;
+    }
+
     public async ValueTask<List<TValue>> Find(string field, object? value)
     {
         var entries = await FindEntries("value." + field, value).NoSync();

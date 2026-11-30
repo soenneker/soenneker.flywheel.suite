@@ -17,4 +17,11 @@ public interface IServerStore
 
     /// <summary>Returns the active worker capacity reported by all servers with unexpired heartbeats.</summary>
     Task<int> GetTotalWorkerCount(CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the number of live servers and their combined worker capacity.</summary>
+    async Task<(int Servers, int Workers)> GetServerCapacity(CancellationToken cancellationToken = default)
+    {
+        int workers = await GetTotalWorkerCount(cancellationToken);
+        return (await GetServerCount(cancellationToken), workers);
+    }
 }

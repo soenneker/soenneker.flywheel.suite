@@ -7,8 +7,55 @@ namespace Soenneker.Flywheel.Redis;
 
 internal sealed partial class RedisStoreReader
 {
-    private const string CountScript = """
-        local format = redis.call('HGET', KEYS[1], 'json')
+    private const string ChangedFeedScript = """
+        local tip = redis.call('HGET', KEYS[#KEYS], ARGV[#KEYS])
+        if tip == (ARGV[#KEYS+1] or false) then return false end
+        if KEYS[1] == KEYS[#KEYS] then return redis.call('HMGET', KEYS[1], unpack(ARGV, 1, #KEYS)) end
+        local rows = {}
+        for i = 1, #KEYS-1 do rows[i] = redis.call('HGET', KEYS[i], ARGV[i]) end
+        rows[#KEYS] = tip
+        return rows
+        """;
+
+    private RedisKey[]? _feedKeys;
+
+    internal async ValueTask<string?[]?> ChangedFeed(string[] ids, string? tip, CancellationToken token)
+    {
+        var keys = _feedKeys ??= Array.ConvertAll(ids, ControlKey);
+        RedisValue[] args = new RedisValue[ids.Length + (tip is null ? 0 : 1)];
+        for (int i = 0; i < ids.Length; i++) args[i] = ControlField(ids[i]);
+        if (tip is not null) args[^1] = tip;
+        IDatabase store = await database(token).ConfigureAwait(false);
+        RedisResult reply = await store.ScriptEvaluateAsync(ChangedFeedScript, keys, args).WaitAsync(token).ConfigureAwait(false);
+        return reply.IsNull ? null : (string?[])reply!;
+    }
+
+    private const string DashboardCountsScript = $$"""
+        local format = redis.call('HGET', KEYS[1], '{{FormatField}}')
+        if format and format ~= '4' and format ~= '5' then return {-1} end
+        if redis.call('SISMEMBER', KEYS[3], 'value.state') == 0 and redis.call('SCARD', KEYS[2]) ~= 0 then return false end
+        return {redis.call('SCARD', KEYS[4]), redis.call('SCARD', KEYS[5]), redis.call('SCARD', KEYS[6]), redis.call('SCARD', KEYS[7])}
+        """;
+
+    private RedisKey[]? _dashboardCountKeys;
+
+    internal async ValueTask<(bool Complete, (long Running, long Failed, long Succeeded, long Recurring) Result)> DashboardCounts(CancellationToken token)
+    {
+        var keys = _dashboardCountKeys ??= [ControlKey("format"), _prefix + "flywheel.jobs:ids",
+            _prefix + "flywheel.jobs:schema", StateBucket(JobState.Running), StateBucket(JobState.DeadLettered),
+            StateBucket(JobState.Succeeded), _prefix + "flywheel.schedules:ids"];
+        IDatabase store = await database(token).ConfigureAwait(false);
+        RedisResult reply = await store.ScriptEvaluateAsync(DashboardCountsScript, keys).WaitAsync(token).ConfigureAwait(false);
+        if (reply.IsNull) return default;
+        var counts = (RedisResult[])reply!;
+        if ((long)counts[0] < 0) throw new InvalidDataException("Unsupported Flywheel Librarian format.");
+        return (true, ((long)counts[0], (long)counts[1], (long)counts[2], (long)counts[3]));
+    }
+
+    private RedisKey StateBucket(JobState state) => _prefix + "flywheel.jobs:bucket:value.state:" + RedisIndexValue.Encode(state.Value);
+
+    private const string CountScript = $$"""
+        local format = redis.call('HGET', KEYS[1], '{{FormatField}}')
         if format and format ~= '4' and format ~= '5' then return -2 end
         if #KEYS == 2 then return redis.call('SCARD', KEYS[2]) end
         if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return redis.call('ZLEXCOUNT', KEYS[4], ARGV[2], ARGV[3]) end
@@ -19,7 +66,7 @@ internal sealed partial class RedisStoreReader
     internal async ValueTask<long?> Count(string container, string? path, object? minimum, object? maximum, CancellationToken token)
     {
         string prefix = _prefix + container + ":";
-        RedisKey format = _prefix + "flywheel.control:document:FORMAT";
+        RedisKey format = ControlKey("format");
         RedisKey[] keys = path is null ? [format, prefix + "ids"] : [format, prefix + "ids", prefix + "schema", prefix + "index:" + path];
         RedisValue[] args = path is null ? [] : [path, minimum is null ? "-" : "[" + RedisIndexValue.Encode(minimum) + "!",
             maximum is null ? "+" : "[" + RedisIndexValue.Encode(maximum) + "!~"];
@@ -30,8 +77,8 @@ internal sealed partial class RedisStoreReader
         return count < 0 ? null : checked((int)count);
     }
 
-    private const string ActivityScript = """
-        local format = redis.call('HGET', KEYS[1], 'json')
+    private const string ActivityScript = $$"""
+        local format = redis.call('HGET', KEYS[1], '{{FormatField}}')
         if format and format ~= '4' and format ~= '5' then return {-1} end
         local pending, queued, running = 0, 0, 0
         if redis.call('EXISTS', KEYS[2]) == 1 then
@@ -47,8 +94,14 @@ internal sealed partial class RedisStoreReader
             if redis.call('SISMEMBER', KEYS[k+1], 'key') == 0 then return 1 end
             return redis.call('ZLEXCOUNT', KEYS[k+2], '-', ARGV[7])
         end
-        local revisions = {format}
-        for i = 14, #KEYS do revisions[#revisions+1] = redis.call('HGET', KEYS[i], 'json') end
+        local revisions
+        if KEYS[1] == KEYS[14] then
+            revisions = redis.call('HMGET', KEYS[1], unpack(ARGV, 8))
+            table.insert(revisions, 1, format)
+        else
+            revisions = {format}
+            for i = 14, #KEYS do revisions[#revisions+1] = redis.call('HGET', KEYS[i], ARGV[i-6]) end
+        end
         return {pending, queued, running, prune(6), prune(9), redis.call('HGET', KEYS[12], 'json'),
             redis.call('HGET', KEYS[13], 'json'), revisions}
         """;
@@ -59,7 +112,7 @@ internal sealed partial class RedisStoreReader
     internal async ValueTask<LibrarianActivitySnapshot?> Activity(string queuedThrough, long liveThrough, string? sampleId, string? idleId,
         string[] controls, CancellationToken token)
     {
-        var fixedKeys = _activityKeys ??= [ _prefix + "flywheel.control:document:FORMAT", _prefix + "flywheel.jobs:ids",
+        var fixedKeys = _activityKeys ??= [ ControlKey("format"), _prefix + "flywheel.jobs:ids",
             _prefix + "flywheel.jobs:schema", _prefix + "flywheel.jobs:index:value.state", _prefix + "flywheel.jobs:index:scheduledOrder" ];
         RedisKey[] keys = fixedKeys;
         if (sampleId is not null)
@@ -74,13 +127,13 @@ internal sealed partial class RedisStoreReader
             keys[10] = _prefix + "flywheel.samples:index:key";
             keys[11] = _prefix + "flywheel.samples:document:" + sampleId.ToUpperInvariant();
             keys[12] = _prefix + "flywheel.idle:document:" + idleId!.ToUpperInvariant();
-            for (int i = 1; i < controls.Length; i++) keys[12+i] = _prefix + "flywheel.control:document:" + controls[i].ToUpperInvariant();
+            for (int i = 1; i < controls.Length; i++) keys[12+i] = ControlKey(controls[i]);
         }
         IDatabase store = await database(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         RedisResult reply = await store.ScriptEvaluateAsync(ActivityScript, keys,
             [Bounds[0], Bounds[1], "[" + RunningIndex + "!", "[" + RunningIndex + "!~", StringMinimum,
-             "[" + RedisIndexValue.Encode(queuedThrough) + "!~", Upper(liveThrough)]).WaitAsync(token).ConfigureAwait(false);
+             "[" + RedisIndexValue.Encode(queuedThrough) + "!~", Upper(liveThrough), .. controls.Skip(1).Select(ControlField)]).WaitAsync(token).ConfigureAwait(false);
         if (reply.IsNull) return null;
         var parts = (RedisResult[])reply!;
         long pending = (long)parts[0];

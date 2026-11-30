@@ -15,7 +15,7 @@ public abstract partial class LibrarianJobStore
     {
         ValidateId(id);
         return Mutate(cancellationToken, async _ => await _jobs.Get(id) is { } job ? await WithPayload(job) : null,
-            lane: _readers, pointReadsOnly: true, probe: SupportsDocumentSnapshots ? Snapshot : null);
+            lane: _readers, pointReadsOnly: true, needsTime: false, probe: SupportsDocumentSnapshots ? Snapshot : null);
 
         async ValueTask<(bool Complete, JobRecord? Result)> Snapshot(CancellationToken ct)
         {
@@ -50,14 +50,14 @@ public abstract partial class LibrarianJobStore
     {
         ValidatePage(offset, count);
         return ReadSnapshot<IReadOnlyList<JobRecord>>(cancellationToken, async _ =>
-            await WithPayloads((await _jobs.Range("order", minimum: "", skip: offset, take: count)).Select(e => e.Value).ToArray(), _payloads));
+            await WithPayloads((await _jobs.Range("order", minimum: "", skip: offset, take: count)).Select(e => e.Value).ToArray(), _payloads), controlIds: JobsControls, needsTime: false);
     }
 
     public Task<IReadOnlyList<JobRecord>> ListScheduled(int count = 50, CancellationToken cancellationToken = default)
     {
         ValidatePage(0, count);
         return ReadSnapshot<IReadOnlyList<JobRecord>>(cancellationToken, async _ =>
-            await WithPayloads((await _jobs.Range("scheduledOrder", minimum: "", take: count)).Select(e => e.Value).ToArray(), _payloads));
+            await WithPayloads((await _jobs.Range("scheduledOrder", minimum: "", take: count)).Select(e => e.Value).ToArray(), _payloads), controlIds: JobsControls, needsTime: false);
     }
 
     private static string ValidateQuery(string? query)

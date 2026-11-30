@@ -125,7 +125,7 @@ public abstract partial class LibrarianJobStore
     }
 
     public Task<long> GetRecurringCount(CancellationToken cancellationToken = default) =>
-        Mutate(cancellationToken, async _ => (long)await _schedules.CountAll(), lane: _readers,
+        Mutate(cancellationToken, async _ => (long)await _schedules.CountAll(), lane: _readers, controlIds: ScheduleControls, needsTime: false,
             probe: SupportsDocumentSnapshots ? token => ProbeCount(_schedules.Name, null, null, null, token) : null);
 
     public Task<IReadOnlyList<RecurringJobView>> ListRecurring(int count = 50, CancellationToken cancellationToken = default)
@@ -148,7 +148,7 @@ public abstract partial class LibrarianJobStore
                     s.TimeZoneId, s.IncludeSeconds, status, s.LastExecutionId, s.Job.IsSystem, s.Enabled, s.Revision, s.CoalesceOccurrences, s.CoalescedOccurrences);
             }
             return result;
-        });
+        }, controlIds: ScheduleControls);
     }
 
     private const string RetiredExporter = "Flywheel.LogArchive.Export";

@@ -45,6 +45,23 @@ public static class RedisOperationsBenchmark
                 if (await store.Claim("worker", TimeSpan.FromMinutes(10)) is null) throw new Exception("Claim failed");
             }, 100);
         });
+        await Scenario("claim-filtered", async (store, measure) =>
+        {
+            await store.Enqueue(Request("other"));
+            for (int i = 0; i < 150; i++) await store.Enqueue(Request());
+            var names = new HashSet<string>(StringComparer.Ordinal) { "work" };
+            await measure(async () =>
+            {
+                if ((await store.ClaimForWorker("worker", TimeSpan.FromMinutes(10), "v1", names))?.Job.Name != "work")
+                    throw new Exception("Filtered claim failed");
+            }, 100);
+        });
+        await Scenario("history", async (store, measure) =>
+        {
+            await store.Enqueue(Request());
+            var end = DateTimeOffset.UtcNow;
+            await measure(() => store.GetHistory(end.AddMinutes(-10), end), 100);
+        });
         foreach (var (scenario, outcome, maxAttempts) in new[] { ("finish-succeeded", JobOutcome.Succeeded, 1),
                      ("finish-dead-lettered", JobOutcome.Failed, 1), ("finish-retry", JobOutcome.Failed, 2) })
         {
@@ -86,6 +103,18 @@ public static class RedisOperationsBenchmark
             await store.Enqueue(Request());
             await measure(() => store.GetRunningCount(), 100);
         });
+        await Scenario("dashboard-counts", async (store, measure) =>
+        {
+            await store.Enqueue(Request());
+            await store.Enqueue(Request());
+            var finished = (await store.Claim("worker", TimeSpan.FromMinutes(5)))!;
+            await store.Finish(finished, JobOutcome.Succeeded, null, TimeSpan.Zero);
+            await store.Claim("worker", TimeSpan.FromMinutes(5));
+            await measure(async () =>
+            {
+                if (await store.GetDashboardCounts() != (1L, 0L, 1L, 0L)) throw new Exception("Incorrect dashboard counts");
+            }, 100);
+        });
         await Scenario("servers-20", async (store, measure) =>
         {
             for (int i = 0; i < 20; i++) await store.Heartbeat("host-" + i, 1, TimeSpan.FromMinutes(5));
@@ -113,6 +142,18 @@ public static class RedisOperationsBenchmark
             await measure(async () =>
             {
                 if (await store.Renew(lease, TimeSpan.FromMinutes(10)) != LeaseStatus.Renewed) throw new Exception("Renew failed");
+            }, 100);
+        });
+        await Scenario("heartbeat", async (store, measure) =>
+            await measure(() => store.Heartbeat("worker", 1, TimeSpan.FromMinutes(5)), 100));
+        await Scenario("progress", async (store, measure) =>
+        {
+            await store.Enqueue(Request());
+            JobLease lease = (await store.Claim("worker", TimeSpan.FromMinutes(10)))!;
+            int progress = 0;
+            await measure(async () =>
+            {
+                if (!await store.SetProgress(lease, ++progress % 101, null)) throw new Exception("Progress update failed");
             }, 100);
         });
         await Scenario("concurrency-100", async (store, measure) =>
@@ -149,7 +190,7 @@ public static class RedisOperationsBenchmark
         async Task Scenario(string name, Func<RedisJobStore, Func<Func<Task>, int, Task>, Task> run)
         {
             string ns = "performance-" + Guid.NewGuid().ToString("N");
-            string prefix = "flywheel:{" + ns + "}:containers:";
+            string prefix = FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:";
             var store = new RedisJobStore(_ => Task.FromResult(db), ns);
             try
             {

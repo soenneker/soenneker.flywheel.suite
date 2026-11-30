@@ -103,25 +103,26 @@ public abstract partial class LibrarianJobStore
                 result.Add(point);
             }
             return result;
-        });
+        }, controlIds: LiveControls);
 
     public Task<IReadOnlyList<JobHistoryPoint>> GetHistory(DateTimeOffset startAt, DateTimeOffset endAt,
         CancellationToken cancellationToken = default) =>
+        ReadHistory(startAt.ToUnixTimeMilliseconds(), endAt.ToUnixTimeMilliseconds(), cancellationToken);
+
+    public Task<IReadOnlyList<JobHistoryPoint>> GetHistory(CancellationToken cancellationToken = default) =>
+        ReadHistory(null, null, cancellationToken);
+
+    private Task<IReadOnlyList<JobHistoryPoint>> ReadHistory(long? startAt, long? endAt, CancellationToken cancellationToken) =>
         ReadSnapshot<IReadOnlyList<JobHistoryPoint>>(cancellationToken, async now =>
         {
-            long start = startAt.ToUnixTimeMilliseconds(), end = endAt.ToUnixTimeMilliseconds();
+            long end = endAt ?? now;
+            long start = startAt ?? end - (long)Math.Min(HistoryRetention.TotalMilliseconds, TimeSpan.FromDays(1).TotalMilliseconds);
             if (start >= end || end > now + 300000 || start < end - HistoryRetention.TotalMilliseconds)
                 throw new ArgumentOutOfRangeException(nameof(startAt));
             var points = CombineHistory(await _history.Range("key", start / 300000 * 300000, (end - 1) / 300000 * 300000 + 15));
-            var result = new List<JobHistoryPoint>();
+            var result = new List<JobHistoryPoint>(checked((int)((end - 1) / 300000 - start / 300000 + 1)));
             for (long stamp = start / 300000 * 300000; stamp <= (end - 1) / 300000 * 300000; stamp += 300000)
                 result.Add(points.GetValueOrDefault(stamp) ?? new JobHistoryPoint(stamp, 0, 0, 0, 0));
             return result;
-        });
-
-    public async Task<IReadOnlyList<JobHistoryPoint>> GetHistory(CancellationToken cancellationToken = default)
-    {
-        DateTimeOffset end = DateTimeOffset.FromUnixTimeMilliseconds(await _clock(cancellationToken).NoSync());
-        return await GetHistory(end - (HistoryRetention < TimeSpan.FromDays(1) ? HistoryRetention : TimeSpan.FromDays(1)), end, cancellationToken);
-    }
+        }, controlIds: HistoryControls, operation: nameof(GetHistory));
 }

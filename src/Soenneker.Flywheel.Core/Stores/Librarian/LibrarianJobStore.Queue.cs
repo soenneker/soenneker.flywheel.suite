@@ -33,6 +33,6 @@ public abstract partial class LibrarianJobStore
 
             await Save(job with { QueueRank = rank, DueAt = action == JobQueueAction.RunNow ? now : job.DueAt }, now, job);
             return true;
-        });
+        }, pointReadsOnly: true, jobId: id, jobTables: QueueTables);
     }
 }

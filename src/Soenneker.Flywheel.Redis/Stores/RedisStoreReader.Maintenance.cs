@@ -7,8 +7,8 @@ internal sealed partial class RedisStoreReader
 {
     // Read only. The regular maintenance transactions recheck each candidate before mutating it.
     // If a nonempty container lacks its index (including after an upgrade), run the regular phase to build it.
-    private const string MaintenanceScript = """
-        local format = redis.call('HGET', KEYS[1], 'json')
+    private const string MaintenanceScript = $$"""
+        local format = redis.call('HGET', KEYS[1], '{{FormatField}}')
         if format and format ~= '4' and format ~= '5' then return -1 end
         local sets = {KEYS[2], KEYS[3], KEYS[4]}
         for k = 5, #KEYS, 3 do sets[#sets+1] = KEYS[k] end
@@ -100,7 +100,7 @@ internal sealed partial class RedisStoreReader
     private RedisKey[] MaintenanceKeys(string instanceOffsetId, string retentionOffsetId, string retiredScheduleId)
     {
         var keys = new RedisKey[4 + MaintenanceRanges.Length * 3];
-        keys[0] = _prefix + "flywheel.control:document:FORMAT";
+        keys[0] = ControlKey("format");
         keys[1] = _prefix + "flywheel.metadata:document:" + instanceOffsetId.ToUpperInvariant();
         keys[2] = _prefix + "flywheel.metadata:document:" + retentionOffsetId.ToUpperInvariant();
         keys[3] = _prefix + "flywheel.schedules:document:" + retiredScheduleId.ToUpperInvariant();

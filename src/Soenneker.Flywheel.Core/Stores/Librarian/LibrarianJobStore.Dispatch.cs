@@ -5,27 +5,36 @@ public abstract partial class LibrarianJobStore
     private static string? PartitionId(Communication.Dtos.JobRecord job) => job.Policy.PartitionKey is { } key
         ? $"{job.Name.Length}:{job.Name}{key}" : null;
 
-    private async ValueTask ReadClaimDocuments(string jobId, long now, CancellationToken ct)
+    private string? _lastAdmittedMethod;
+    private string? _lastAdmittedPool;
+
+    private async ValueTask ReadClaimDocuments(string jobId, long now, CancellationToken ct, string? method = null)
     {
         string id = _stringIds.Get(jobId);
         int shard = Shard(jobId);
         string history = _history.Id(now / 300000 * 300000 + shard);
         string live = _live.Id(now / 1000 * 1000 + shard);
         string feed = FeedKeys[shard];
-        string?[] rows = await ReadDocuments([_jobs.Name, _dispatch.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control],
-            [id, id, id, id, history, live, feed], ct);
+        string? policyId = method is null ? null : _stringIds.Get(method);
+        string?[] rows = await ReadDocuments(
+            policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control]
+                : [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control, _policies.Name],
+            policyId is null ? [id, id, id, history, live, feed] : [id, id, id, history, live, feed, policyId], ct);
         _jobs.SeedRead(id, rows[0]);
-        _dispatch.SeedRead(id, rows[1]);
-        _running.SeedRead(id, rows[2]);
-        _payloads.SeedRead(id, rows[3]);
-        _history.SeedRead(history, rows[4]);
-        _live.SeedRead(live, rows[5]);
+        _running.SeedRead(id, rows[1]);
+        _payloads.SeedRead(id, rows[2]);
+        _history.SeedRead(history, rows[3]);
+        _live.SeedRead(live, rows[4]);
         Session.FeedKey = feed;
-        Session.FeedValue = rows[6];
+        Session.FeedValue = rows[5];
+        if (policyId is not null) _policies.SeedRead(policyId, rows[6]);
     }
 
     protected virtual ValueTask<(bool Method, bool Partition)?> ReadConcurrencyLimits(string method, int? methodLimit,
         string? partition, int? partitionLimit, long now, CancellationToken token) => new(result: null);
+
+    protected virtual void ObserveClaimHeadDepth(int depth) { }
+    protected virtual void ObserveScheduledDocument(string documentId) { }
 
     private async ValueTask<(bool Method, bool Partition)> ConcurrencyLimits(DispatchCandidate candidate, int? methodMax, int? partitionMax, long now)
     {
@@ -62,8 +71,8 @@ public abstract partial class LibrarianJobStore
     {
         // Fall back whenever any queued document uses the older ordering layout,
         // so a rolling upgrade cannot hide work or change priority ordering.
-        bool ordered = Session.ClaimOrdered ?? (await _dispatch.CountRange("value.orderVersion", minimum: 2, maximum: 2) == pending &&
-            await _dispatch.CountRange("value.order", minimum: "") == pending);
+        bool ordered = Session.ClaimOrdered ?? (await _dispatch.CountRange("value.order", minimum: DispatchCandidate.RankedOrderMinimum,
+            maximum: DispatchCandidate.RankedOrderMaximum) == pending);
         if (!ordered)
         {
             var entries = await _dispatch.Range("value.dueAt", maximum: now);
@@ -90,18 +99,13 @@ public abstract partial class LibrarianJobStore
         // Librarian packages. A keyed head still needs its method's partition fairness check.
         if (UseServerQueries)
         {
-            IReadOnlyList<LibrarianEntry<string, DispatchCandidate>> head;
-            if (Session.ClaimHead is { } documents)
-            {
-                var entries = new LibrarianEntry<string, DispatchCandidate>[documents.Length];
-                for (int i = 0; i < entries.Length; i++)
-                    entries[i] = LibrarianTable<string, DispatchCandidate>.Decode(documents[i]);
-                head = entries;
-            }
-            else head = await _dispatch.Range("value.order", minimum: "", take: 16);
+            string[]? documents = Session.ClaimHead;
+            var head = documents is null ? await _dispatch.Range("value.order", minimum: "", take: 16) : null;
+            int headCount = documents?.Length ?? head!.Count;
             bool needsPartitionCheck = false;
-            foreach (var entry in head)
+            for (int i = 0; i < headCount; i++)
             {
+                var entry = documents is null ? head![i] : LibrarianTable<string, DispatchCandidate>.Decode(documents[i]);
                 var candidate = entry.Value;
                 if (candidate.DueAt > now || candidate.ApplicationVersion is not null && candidate.ApplicationVersion != version ||
                     candidate.TargetNodeId is not null && candidate.TargetNodeId != owner || jobNames is not null && !jobNames.Contains(candidate.Name) ||
@@ -111,9 +115,11 @@ public abstract partial class LibrarianJobStore
                     needsPartitionCheck = true;
                     break;
                 }
+                if (documents is not null) ObserveClaimHeadDepth(i + 1);
                 yield return candidate;
             }
-            if (head.Count == 0 || (!needsPartitionCheck && head.Count == pending)) yield break;
+            if (headCount == 0 || (!needsPartitionCheck && headCount == pending)) yield break;
+            if (documents is not null) ObserveClaimHeadDepth(16);
         }
 
         if (!UseServerQueries)

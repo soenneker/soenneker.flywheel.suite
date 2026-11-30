@@ -117,27 +117,28 @@ public sealed partial class DashboardSubscriptions(
         IReadOnlyList<JobHistoryPoint>? history = summary && store is IJobHistoryStore historyStore
             ? await historyStore.GetHistory(ct)
             : null;
-        long? runningCount = store is IJobRunningCountStore runningStore
+        (long Running, long Failed, long Succeeded, long Recurring)? counts = store is IJobDashboardCountsStore grouped
+            ? await grouped.GetDashboardCounts(ct) : null;
+        long? runningCount = counts?.Running ?? (store is IJobRunningCountStore runningStore
             ? await runningStore.GetRunningCount(ct)
-            : null;
-        long failedCount = store is IJobFailedCountStore failedStore
+            : (long?)null);
+        long failedCount = counts?.Failed ?? (store is IJobFailedCountStore failedStore
             ? await failedStore.GetFailedCount(ct)
             : (await DashboardJobSearch.Search(store, null, 0, 1, null, null,
-                "Scheduled,Queued,Running,Succeeded,Cancelled,Waiting", ct)).TotalCount;
-        long succeededCount = store is IJobSucceededCountStore succeededStore
+                "Scheduled,Queued,Running,Succeeded,Cancelled,Waiting", ct)).TotalCount);
+        long succeededCount = counts?.Succeeded ?? (store is IJobSucceededCountStore succeededStore
             ? await succeededStore.GetSucceededCount(ct)
             : (await DashboardJobSearch.Search(store, null, 0, 1, null, null,
-                "Scheduled,Queued,Running,DeadLettered,Cancelled,Waiting", ct)).TotalCount;
+                "Scheduled,Queued,Running,DeadLettered,Cancelled,Waiting", ct)).TotalCount);
         int? totalWorkers = null;
         int? serverCount = null;
         if (store is IServerStore serverStore)
         {
-            totalWorkers = await serverStore.GetTotalWorkerCount(ct);
-            serverCount = await serverStore.GetServerCount(ct);
+            (serverCount, totalWorkers) = await serverStore.GetServerCapacity(ct);
         }
-        long? recurringCount = store is IRecurringJobCountStore recurringStore
+        long? recurringCount = counts?.Recurring ?? (store is IRecurringJobCountStore recurringStore
             ? await recurringStore.GetRecurringCount(ct)
-            : null;
+            : (long?)null);
         ScheduleView? schedules = null;
         IReadOnlyList<JobHistoryPoint>? liveActivity = summary && store is IJobLiveActivityStore liveStore
             ? await liveStore.GetLiveActivity(ct)

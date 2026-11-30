@@ -66,9 +66,7 @@ public sealed partial class FlywheelRedisTests
         await Task.Delay(1200, cancellationToken: cancellationToken);
         Check((await store.GetLiveActivity(cancellationToken: cancellationToken))[^1].RunningCount == 0, "Proven empty seconds were not reconstructed");
         await using var database = OpenLibrarian(db, ns);
-        await (await database.GetContainer("flywheel.control", cancellationToken: cancellationToken)).UpdateItem("revision", Guid.NewGuid().ToString("N"), cancellationToken: cancellationToken);
-        if (await ControlValue(db, ns, "revision") is null)
-            await (await database.GetContainer("flywheel.control", cancellationToken: cancellationToken)).AddItem("revision", Guid.NewGuid().ToString("N"), cancellationToken: cancellationToken);
+        await ExecuteTestBatch(database, new([new("flywheel.control", "revision", Guid.NewGuid().ToString("N"))]));
         Check((await store.GetLiveActivity(cancellationToken: cancellationToken))[^1].RunningCount is null, "Changed revision fabricated an empty sample");
         await store.Enqueue(Request(), cancellationToken: cancellationToken);
         await record(cancellationToken);

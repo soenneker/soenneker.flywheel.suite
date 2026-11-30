@@ -29,7 +29,7 @@ public abstract partial class LibrarianJobStore
             ObjectDisposedException.ThrowIf(_disposed, this);
             await BeforeOperation(deadline.Token);
             ILibrarianContainer control = await _database.GetContainer(Control, deadline.Token);
-            string? format = await control.GetItem("format", deadline.Token);
+            string? format = await ReadControl(control, "format", deadline.Token);
             if (format is not (null or "4" or "5")) throw new InvalidDataException("Unsupported Flywheel Librarian format.");
             string revisionKey = format == "5" ? "searchRevision" : "flywheel.jobs";
             var table = new LibrarianTable<string, JobSearchDocument>("jobs");
@@ -39,7 +39,7 @@ public abstract partial class LibrarianJobStore
             for (int attempt = 0; attempt < 128; attempt++)
             {
                 deadline.Token.ThrowIfCancellationRequested();
-                string? revision = await control.GetItem(revisionKey, deadline.Token);
+                string? revision = await ReadControl(control, revisionKey, deadline.Token);
                 if (attempt != 0)
                 {
                     table.Reset();
@@ -49,10 +49,10 @@ public abstract partial class LibrarianJobStore
                 try { result = await read(table, payloads, await _clock(deadline.Token), deadline.Token); }
                 catch (InvalidDataException) when (!deadline.IsCancellationRequested)
                 {
-                    if (revision == await control.GetItem(revisionKey, deadline.Token)) throw;
+                    if (revision == await ReadControl(control, revisionKey, deadline.Token)) throw;
                     continue;
                 }
-                if (revision == await control.GetItem(revisionKey, deadline.Token)) return result;
+                if (revision == await ReadControl(control, revisionKey, deadline.Token)) return result;
                 await Task.Delay(Random.Shared.Next(1, 10), deadline.Token);
             }
             throw new TimeoutException("The job search could not obtain a consistent snapshot.");

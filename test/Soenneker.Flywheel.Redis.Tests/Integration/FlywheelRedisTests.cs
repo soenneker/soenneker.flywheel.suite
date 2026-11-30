@@ -338,6 +338,24 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask DashboardCountsMatchTransitionsAndServerCapacity(CancellationToken ct) => new ValueTask(WithStore(async store =>
+    {
+        Check(await store.GetDashboardCounts(ct) == (0L, 0L, 0L, 0L), "Empty dashboard counters were incorrect.");
+        await store.AddRecurring("periodic", Request(), TimeSpan.FromHours(1), cancellationToken: ct);
+        for (int i = 0; i < 3; i++) await store.Enqueue(Request() with { Policy = new JobPolicy { MaxAttempts = 1 } }, ct);
+        TimeSpan duration = TimeSpan.FromMinutes(2);
+        var succeeded = (await store.Claim("worker", duration, ct))!;
+        await store.Finish(succeeded, JobOutcome.Succeeded, null, TimeSpan.Zero, ct);
+        var failed = (await store.Claim("worker", duration, ct))!;
+        await store.Finish(failed, JobOutcome.Failed, null, TimeSpan.Zero, ct);
+        await store.Claim("worker", duration, ct);
+        Check(await store.GetDashboardCounts(ct) == (1L, 1L, 1L, 1L), "Live dashboard counters lost a state transition.");
+        await store.Heartbeat("one", 2, duration, ct);
+        await store.Heartbeat("two", 3, duration, ct);
+        Check(await store.GetServerCapacity(ct) == (2, 5), "Dashboard capacity disagreed with the live nodes.");
+    }));
+
+    [Test]
     public ValueTask DashboardSchedulesSeparateDefinitionsFromPendingExecutions(CancellationToken cancellationToken) => new ValueTask(WithStore(async store =>
     {
         await store.AddRecurring("hourly", Request() with { Name = "hourly.v1" }, TimeSpan.FromHours(1), cancellationToken: cancellationToken);

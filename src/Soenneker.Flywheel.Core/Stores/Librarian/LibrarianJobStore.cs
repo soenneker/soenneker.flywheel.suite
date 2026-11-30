@@ -60,8 +60,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
         _operationTimeout = operationTimeout ?? TimeSpan.FromSeconds(5);
         if (_operationTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(operationTimeout));
         LibrarianSession state = _normal.State;
-        _claimControlIds = ["format", "revision", state.Dispatch.Name, state.Jobs.Name, state.Running.Name, state.PartitionTurns.Name];
-        _finishControlIds = ["format", "revision", state.Dispatch.Name, state.Running.Name];
+        _claimControlIds = ["format", state.Dispatch.Name, state.Jobs.Name, state.Running.Name, state.PartitionTurns.Name];
+        _finishControlIds = ["format", state.Dispatch.Name, state.Running.Name];
         _sampleControlIds = ["format", "revision", state.Live.Name, state.Samples.Name, state.Jobs.Name];
         _controlIds = ["format", "revision", .. _normal.State.Tables.Select(table => table.Name)];
     }
@@ -121,7 +121,10 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 await _instanceChecks.Set(job.Id, now + (long)InstanceGracePeriod.TotalMilliseconds).NoSync();
         }
         if (job.State == JobState.Scheduled)
+        {
             await _dispatch.Set(job.Id, new DispatchCandidate(job.Id, job.Name, job.ApplicationVersion, job.Policy.Priority.Value, job.DueAt, job.TargetNodeId, PartitionId(job), job.QueueRank)).NoSync();
+            if (transition && SupportsDocumentSnapshots) ObserveScheduledDocument(_dispatch.Id(job.Id));
+        }
         else if (previous?.State == JobState.Scheduled) await _dispatch.Remove(job.Id).NoSync();
         if (job.State == JobState.Running)
             await _running.Set(job.Id, new RunningEntry(job.Name, job.LeaseUntil, PartitionId(job))).NoSync();
@@ -191,7 +194,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 await _rates.Remove(name).NoSync();
             }
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, needsTime: false);
     }
 
     public Task<JobLease?> Claim(string owner, TimeSpan duration, CancellationToken cancellationToken = default) =>
@@ -238,6 +241,14 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             {
                 if (blocked.Contains(candidate.Name)) continue;
                 if (candidate.PartitionId is { } partition && blockedPartitions.Contains(partition)) continue;
+                bool prefetched = SupportsDocumentSnapshots && pool == _lastAdmittedPool && candidate.Name == _lastAdmittedMethod;
+                if (prefetched)
+                {
+                    // Re-arm only after admission. Repeatedly polling a blocked method
+                    // should not keep reading its payload and transition history.
+                    _lastAdmittedMethod = null;
+                    await ReadClaimDocuments(candidate.Id, now, Session.Token, candidate.Name);
+                }
                 MethodPolicy? configured = await _policies.Get(candidate.Name);
                 if (configured?.Pools is { Length: > 0 } pools ? !pools.Contains(pool, StringComparer.Ordinal) : pool != "default")
                 {
@@ -257,7 +268,12 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                     if (blockedByLimit.Method) { blocked.Add(candidate.Name); continue; }
                     if (blockedByLimit.Partition) { blockedPartitions.Add(candidate.PartitionId!); continue; }
                 }
-                if (SupportsDocumentSnapshots) await ReadClaimDocuments(candidate.Id, now, Session.Token);
+                if (SupportsDocumentSnapshots)
+                {
+                    if (!prefetched) await ReadClaimDocuments(candidate.Id, now, Session.Token);
+                    _lastAdmittedMethod = candidate.Name;
+                    _lastAdmittedPool = pool;
+                }
                 JobRecord job = await _jobs.Get(candidate.Id) ?? throw new InvalidDataException("Dispatch document has no job.");
                 if (job.State != JobState.Scheduled || job.DueAt != candidate.DueAt || job.Name != candidate.Name ||
                     job.ApplicationVersion != candidate.ApplicationVersion || job.TargetNodeId != candidate.TargetNodeId || job.Policy.Priority.Value != candidate.Priority ||
@@ -273,6 +289,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                     LeaseUntil = now + milliseconds, LastLeaseUntil = now + milliseconds, LastOwner = owner,
                     LastLeaseRenewedAt = 0, LeaseLossReason = null, StartedAt = now, UpdatedAt = now, CompletedAt = 0,
                     Progress = null, ProgressMessage = null, ProgressUpdatedAt = 0 };
+                _dispatch.RemoveScannedEntry(job.Id);
                 await Save(claimed, now, job);
                 if (candidate.PartitionId is { } claimedPartition)
                 {

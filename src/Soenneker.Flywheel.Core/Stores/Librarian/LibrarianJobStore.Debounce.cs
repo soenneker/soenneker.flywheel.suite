@@ -53,10 +53,10 @@ public abstract partial class LibrarianJobStore
         }
     }
 
-    ValueTask<string?> IJobDebounceCoordinator.Current(string key, CancellationToken cancellationToken)
+    async ValueTask<string?> IJobDebounceCoordinator.Current(string key, CancellationToken cancellationToken)
     {
         ValidateDebounceKey(key);
-        return new ValueTask<string?>(Mutate(cancellationToken, async _ => (await _debounce.Get(key))?.RequestId));
+        return (await ReadItem(key, static state => state.Debounce, cancellationToken))?.RequestId;
     }
 
     async ValueTask<bool> IJobDebounceCoordinator.Commit(string key, string? requestId,
@@ -74,7 +74,7 @@ public abstract partial class LibrarianJobStore
                 if (entry.CommitUntil > now) return null;
                 await _debounce.Set(key, entry with { CommitToken = token, CommitUntil = now + (long)DebounceCommitLease.TotalMilliseconds });
                 return true;
-            });
+            }, pointReadsOnly: true);
             if (acquired == false) return false;
             if (acquired == true) break;
             await Task.Delay(50, cancellationToken);
@@ -97,7 +97,7 @@ public abstract partial class LibrarianJobStore
                 if (entry?.CommitToken == token)
                     await _debounce.Set(key, entry with { CommitToken = null, CommitUntil = 0 });
                 return true;
-            });
+            }, pointReadsOnly: true, needsTime: false);
         }
     }
 }

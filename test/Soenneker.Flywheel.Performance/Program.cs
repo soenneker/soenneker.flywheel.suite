@@ -39,7 +39,7 @@ using ConnectionMultiplexer connection = await ConnectionMultiplexer.ConnectAsyn
 IDatabase db = connection.GetDatabase();
 IServer server = connection.GetServer((await db.IdentifyEndpointAsync("performance"))!);
 string ns = "performance-host-" + Guid.NewGuid().ToString("N");
-string prefix = "flywheel:{" + ns + "}:containers:";
+string prefix = FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:";
 var store = new RedisJobStore(_ => Task.FromResult(db), ns);
 var options = new FlywheelOptions { Workers = workerCount };
 await using ServiceProvider services = new ServiceCollection().AddLogging().AddFileUtilAsSingleton().BuildServiceProvider();

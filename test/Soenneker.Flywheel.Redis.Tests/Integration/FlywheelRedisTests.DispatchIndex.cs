@@ -11,7 +11,9 @@ namespace Soenneker.Flywheel.Redis.Tests;
 public sealed partial class FlywheelRedisTests
 {
     [Test]
-    public ValueTask DispatchIncludesLegacyEntriesDuringRollingUpgrade(CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
+    [Arguments(false)]
+    [Arguments(true)]
+    public ValueTask DispatchIncludesLegacyEntriesDuringRollingUpgrade(bool hasPriorityOrder, CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
     {
         string modern = await store.Enqueue(Request() with { Policy = new JobPolicy { Priority = JobPriority.Low } }, cancellationToken: cancellationToken);
         string legacy = await store.Enqueue(Request() with { Policy = new JobPolicy { Priority = JobPriority.Critical } }, cancellationToken: cancellationToken);
@@ -20,7 +22,15 @@ public sealed partial class FlywheelRedisTests
         await dispatch.EnsureIndex("value.order", cancellationToken: cancellationToken);
         string key = DocumentId(legacy);
         var document = System.Text.Json.Nodes.JsonNode.Parse((await dispatch.GetItem(key, cancellationToken: cancellationToken))!)!;
-        document["value"]!.AsObject().Remove("order");
+        var value = document["value"]!.AsObject();
+        value.Remove("orderVersion");
+        if (hasPriorityOrder)
+        {
+            // V1 used descending priority, due time and ID, without a queue rank.
+            value["order"] = value["order"]!.GetValue<string>()[21..];
+            await dispatch.EnsureIndex("value.orderVersion", cancellationToken);
+        }
+        else value.Remove("order");
         await dispatch.UpdateItemStrict(key, document.ToJsonString(), cancellationToken: cancellationToken);
         Check((await store.Claim("legacy-first", TimeSpan.FromMinutes(1), cancellationToken: cancellationToken))!.Job.Id == legacy,
             "The derived index hid a legacy high-priority entry.");
@@ -48,8 +58,7 @@ public sealed partial class FlywheelRedisTests
     public ValueTask EmptyClaimChecksStorageFormatAndObservesPeerEnqueues(CancellationToken ct) => new ValueTask(WithStore(async (store, db, ns) =>
     {
         await using var database = OpenLibrarian(db, ns);
-        var control = await database.GetContainer("flywheel.control", ct);
-        await control.AddItem("format", "99", ct);
+        await ExecuteTestBatch(database, new([new("flywheel.control", "format", "99")]));
         try
         {
             await store.Claim("idle", TimeSpan.FromMinutes(1), ct);
@@ -57,7 +66,7 @@ public sealed partial class FlywheelRedisTests
         }
         catch (System.IO.InvalidDataException ex) when (ex.Message.Contains("format", StringComparison.Ordinal)) { }
 
-        await control.UpdateItemStrict("format", "5", ct);
+        await ExecuteTestBatch(database, new([new("flywheel.control", "format", "5")]));
         Check(await store.Claim("idle", TimeSpan.FromMinutes(1), ct) is null, "Expected an empty queue.");
         await using var peer = new RedisJobStore(_ => Task.FromResult(db), ns);
         string id = await peer.Enqueue(Request(), ct);
@@ -79,6 +88,20 @@ public sealed partial class FlywheelRedisTests
             return;
         }
         throw new Exception("Missing dispatch metadata was silently accepted");
+    }));
+
+    [Test]
+    public ValueTask PeerChangesOverrideWarmClaimHints(CancellationToken ct) => new ValueTask(WithStore(async (store, db, ns) =>
+    {
+        await using var peer = new RedisJobStore(_ => Task.FromResult(db), ns);
+        TimeSpan lease = TimeSpan.FromMinutes(1);
+        for (int i = 0; i < 8; i++) await store.Enqueue(Request(), ct);
+        JobLease first = (await store.Claim("worker", lease, ct))!;
+        await store.Claim("worker", lease, ct);
+        await peer.ConfigureMethod(first.Job.Name, new MethodPolicy { MaxConcurrency = 1 }, ct);
+        Check(await store.Claim("worker", lease, ct) is null, "A cached hint bypassed a new concurrency limit.");
+        string urgent = await peer.Enqueue(Request() with { Name = "urgent", Policy = new JobPolicy { Priority = JobPriority.Critical } }, ct);
+        Check((await store.Claim("worker", lease, ct))?.Job.Id == urgent, "A cached hint hid the new highest priority job.");
     }));
 
     [Test]

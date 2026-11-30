@@ -25,6 +25,10 @@ public abstract partial class LibrarianJobStore
     private static readonly string[] FeedSnapshotKeys = [.. FeedKeys, "feed"];
     private const string Control = "flywheel.control";
 
+    protected virtual ValueTask<bool> ExecuteBatch(LibrarianBatch batch, CancellationToken token) => _database.Execute(batch, token);
+    protected virtual ValueTask<string?> ReadControl(ILibrarianContainer control, string id, CancellationToken token) => control.GetItem(id, token);
+    protected virtual ValueTask<string?[]> ReadControls(ILibrarianContainer control, string[] ids, CancellationToken token) => control.GetItems(ids, token);
+
     protected virtual ValueTask BeforeOperation(CancellationToken token) => ValueTask.CompletedTask;
 
     /// <summary>Optionally reads claim counts and the supplied control documents in one atomic snapshot.
@@ -35,11 +39,12 @@ public abstract partial class LibrarianJobStore
     protected virtual ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
         string? sampleId, string? idleId, string[] controls, CancellationToken token) => new(result: null);
 
-    private Task<T> ReadSnapshot<T>(CancellationToken token, Func<long, Task<T>> action, bool pointReadsOnly = false, [CallerMemberName] string operation = "") =>
-        Mutate(token, action, lane: _readers, pointReadsOnly: pointReadsOnly, operation: operation);
+    private Task<T> ReadSnapshot<T>(CancellationToken token, Func<long, Task<T>> action, bool pointReadsOnly = false,
+        string[]? controlIds = null, bool needsTime = true, [CallerMemberName] string operation = "") =>
+        Mutate(token, action, lane: _readers, pointReadsOnly: pointReadsOnly, controlIds: controlIds, needsTime: needsTime, operation: operation);
 
     private async Task<T> Mutate<T>(CancellationToken cancellationToken, Func<long, Task<T>> action, bool publishChanges = true, StoreLane? lane = null, bool pointReadsOnly = false,
-        string[]? controlIds = null, string? jobId = null, string[]? jobTables = null, Func<T>? emptyClaimResult = null, Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe = null, [CallerMemberName] string operation = "")
+        string[]? controlIds = null, string? jobId = null, string[]? jobTables = null, Func<T>? emptyClaimResult = null, Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe = null, bool needsTime = true, [CallerMemberName] string operation = "")
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_operationTimeout);
@@ -61,7 +66,7 @@ public abstract partial class LibrarianJobStore
                     FlywheelStorageMetrics.GateWait.Record(System.Diagnostics.Stopwatch.GetElapsedTime(waiting).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds, jobId, jobTables, emptyClaimResult, probe).NoSync();
+                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds, jobId, jobTables, emptyClaimResult, probe, needsTime).NoSync();
                     FlywheelStorageMetrics.Duration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     if (committed) return result;
@@ -81,7 +86,7 @@ public abstract partial class LibrarianJobStore
     }
 
     private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds, string? jobId, string[]? jobTables, Func<T>? emptyClaimResult,
-        Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe)
+        Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe, bool needsTime)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await BeforeOperation(ct).NoSync();
@@ -127,22 +132,21 @@ public abstract partial class LibrarianJobStore
             if (SupportsDocumentSnapshots && jobTables is not null && jobId is not null)
             {
                 string[] controls = pointReadsOnly ? FormatId : controlIds ?? _controlIds;
-                Session.FeedKey = publishChanges ? FeedKeys[Shard(jobId)] : null;
+                Session.FeedKey = publishChanges && jobTables != NodeTable ? FeedKeys[Shard(jobId)] : null;
                 if (jobTables == FinishTables || jobTables == TerminalFinishTables || jobTables == InsertTables) sampledAt = await _clock(ct).NoSync();
                 controlValues = await ReadJobDocuments(controls, jobTables, jobId, sampledAt, Session.FeedKey, ct).NoSync();
-                if (Session.FeedKey is not null) Session.FeedValue = controlValues[^1];
             }
             else if (!pointReadsOnly && controlValues is null)
-                controlValues = await control.GetItems(controlIds ?? _controlIds, ct).NoSync();
+                controlValues = await ReadControls(control, controlIds ?? _controlIds, ct).NoSync();
             if (claim.HasValue)
             {
                 _jobs.TrackScan();
                 _dispatch.TrackScan();
             }
-            Session.LifecycleRevision = pointReadsOnly ? null : controlValues?[1];
-            string? format = controlValues is null ? await control.GetItem("format", ct).NoSync() : controlValues[0];
+            Session.LifecycleRevision = !pointReadsOnly && (controlIds is null || controlIds[1] == "revision") ? controlValues?[1] : null;
+            string? format = controlValues is null ? await ReadControl(control, "format", ct).NoSync() : controlValues[0];
             ValidateFormat(format);
-            long now = sampledAt ?? await _clock(ct).NoSync();
+            long now = sampledAt ?? (needsTime ? await _clock(ct).NoSync() : 0);
             T result = default!;
             InvalidDataException? inconsistent = null;
             try { result = await action(now).NoSync(); }
@@ -168,7 +172,7 @@ public abstract partial class LibrarianJobStore
             if (_idle.Touched) conditions.Add(new LibrarianCondition(Control, "revision", Session.LifecycleRevision));
             if (inconsistent is not null)
             {
-                if (await _database.Execute(new LibrarianBatch([], conditions), ct).NoSync())
+                if (await ExecuteBatch(new LibrarianBatch([], conditions), ct).NoSync())
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inconsistent).Throw();
                 return (false, default!);
             }
@@ -184,7 +188,7 @@ public abstract partial class LibrarianJobStore
                 if (changes.Length != 0)
                 {
                     string feedKey = FeedKeys[Shard(changes[0].JobId ?? changes[0].Kind)];
-                    string? previous = feedKey == Session.FeedKey ? Session.FeedValue : await control.GetItem(feedKey, ct).NoSync();
+                    string? previous = feedKey == Session.FeedKey ? Session.FeedValue : await ReadControl(control, feedKey, ct).NoSync();
                     string? previousId = previous is null ? null : JsonUtil.Deserialize<StoreRevision>(previous, LibraryJsonContext.Get<StoreRevision>())!.Revision;
                     writes.Add(new LibrarianWrite(Control, feedKey, JsonUtil.Serialize(new StoreRevision(next, previousId, changes), LibraryJsonContext.Get<StoreRevision>())!));
                     // One unconditional tip lets every idle watcher poll a single key.
@@ -196,7 +200,7 @@ public abstract partial class LibrarianJobStore
                     writes.Add(new LibrarianWrite(Control, "revision", next));
             }
             // Even read-only results validate the revision: multiple reads are one optimistic snapshot.
-            if (await _database.Execute(new LibrarianBatch(writes, conditions), ct).NoSync())
+            if (await ExecuteBatch(new LibrarianBatch(writes, conditions), ct).NoSync())
                 return (true, result);
             return (false, default!);
         }
@@ -225,6 +229,10 @@ public abstract partial class LibrarianJobStore
 
     public IAsyncEnumerable<JobChange> Watch(CancellationToken cancellationToken = default) => _changeFeed.Watch(cancellationToken);
 
+    protected virtual async ValueTask<string?[]?> ReadChangedFeed(ILibrarianContainer control, string[] keys, string? tip,
+        bool previouslyChanged, CancellationToken token) =>
+        await ReadControl(control, keys[^1], token).NoSync() == tip ? null : await ReadControls(control, keys, token).NoSync();
+
     private async IAsyncEnumerable<JobChange> PollChanges([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ILibrarianContainer control;
@@ -238,9 +246,10 @@ public abstract partial class LibrarianJobStore
                 await BeforeOperation(deadline.Token).NoSync();
                 control = await _database.GetContainer(Control, deadline.Token).NoSync();
             }
-            previous = await control.GetItems(FeedSnapshotKeys, deadline.Token).NoSync();
+            previous = await ReadControls(control, FeedSnapshotKeys, deadline.Token).NoSync();
         }
         yield return JobChange.Resync;
+        bool active = false;
         while (true)
         {
             await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).NoSync();
@@ -248,8 +257,9 @@ public abstract partial class LibrarianJobStore
             // The feed has no shared table bindings; a stalled subscription must not block lease renewal.
             using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             read.CancelAfter(_operationTimeout);
-            if (await control.GetItem("feed", read.Token).NoSync() == previous[^1]) continue;
-            string?[] current = await control.GetItems(FeedSnapshotKeys, read.Token).NoSync();
+            var current = await ReadChangedFeed(control, FeedSnapshotKeys, previous[^1], active, read.Token).NoSync();
+            active = current is not null;
+            if (current is null) continue;
             int changed = -1;
             for (int i = 0; i < FeedKeys.Length; i++)
             {

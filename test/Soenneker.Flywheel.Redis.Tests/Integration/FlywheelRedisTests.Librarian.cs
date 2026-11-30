@@ -28,9 +28,9 @@ public sealed partial class FlywheelRedisTests
         Check((await observer.List(cancellationToken: cancellationToken)).Count == 2, "Resync did not expose committed documents");
     }));
 
-    private static RedisLibrarianDatabase OpenLibrarian(IDatabase db, string ns) => new(ns, _ => ValueTask.FromResult(db), keyPrefix: "flywheel");
+    private static RedisLibrarianDatabase OpenLibrarian(IDatabase db, string ns) => new(ns, _ => ValueTask.FromResult(db), keyPrefix: FlywheelRedisOptions.StoragePrefix("flywheel"));
     private static string DocumentId<T>(T key) => new Sha256HashingUtil().Hash(JsonUtil.Serialize(key)!);
-    private static string LibrarianPrefix(string ns) => "flywheel:{" + ns + "}:containers:";
+    private static string LibrarianPrefix(string ns) => FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:";
 
     private static Task SeedJob(IDatabase db, string ns, JobRecord job) => SeedRecord(db, ns, "jobs", job.Id, job);
 
@@ -56,12 +56,25 @@ public sealed partial class FlywheelRedisTests
             writes.Add(new LibrarianWrite("flywheel.running", DocumentId(key), record.State == JobState.Running ?
                 JsonUtil.Serialize(new { key, value = new { record.Name, record.LeaseUntil }, marker = true }) : null));
         }
-        await database.Execute(new LibrarianBatch(writes));
+        await ExecuteTestBatch(database, new LibrarianBatch(writes));
+    }
+
+    private static ValueTask<bool> ExecuteTestBatch(RedisLibrarianDatabase database, LibrarianBatch batch)
+    {
+#if LIBRARIAN_REDIS_HASH_BATCHES
+        return database.CreateHashBatchExecutor("flywheel.control")(batch, default);
+#else
+        return database.Execute(batch);
+#endif
     }
 
     private static async Task<string?> ControlValue(IDatabase db, string ns, string id)
     {
+#if LIBRARIAN_REDIS_HASH_BATCHES
+        return (string?)await db.HashGetAsync(LibrarianPrefix(ns) + "flywheel.control:fields", id.ToUpperInvariant());
+#else
         await using var database = OpenLibrarian(db, ns);
         return await (await database.GetContainer("flywheel.control")).GetItem(id);
+#endif
     }
 }
