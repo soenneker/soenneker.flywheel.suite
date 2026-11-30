@@ -5,6 +5,41 @@ public abstract partial class LibrarianJobStore
     private static string? PartitionId(Communication.Dtos.JobRecord job) => job.Policy.PartitionKey is { } key
         ? $"{job.Name.Length}:{job.Name}{key}" : null;
 
+    private async ValueTask ReadClaimDocuments(string jobId, long now, CancellationToken ct)
+    {
+        string id = _stringIds.Get(jobId);
+        int shard = Shard(jobId);
+        string history = _history.Id(now / 300000 * 300000 + shard);
+        string live = _live.Id(now / 1000 * 1000 + shard);
+        string feed = FeedKeys[shard];
+        string?[] rows = await ReadDocuments([_jobs.Name, _dispatch.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control],
+            [id, id, id, id, history, live, feed], ct);
+        _jobs.SeedRead(id, rows[0]);
+        _dispatch.SeedRead(id, rows[1]);
+        _running.SeedRead(id, rows[2]);
+        _payloads.SeedRead(id, rows[3]);
+        _history.SeedRead(history, rows[4]);
+        _live.SeedRead(live, rows[5]);
+        Session.FeedKey = feed;
+        Session.FeedValue = rows[6];
+    }
+
+    protected virtual ValueTask<(bool Method, bool Partition)?> ReadConcurrencyLimits(string method, int? methodLimit,
+        string? partition, int? partitionLimit, long now, CancellationToken token) => new(result: null);
+
+    private async ValueTask<(bool Method, bool Partition)> ConcurrencyLimits(DispatchCandidate candidate, int? methodMax, int? partitionMax, long now)
+    {
+        if (candidate.PartitionId is null) partitionMax = null;
+        if (methodMax is null && partitionMax is null) return default;
+        if (await ReadConcurrencyLimits(candidate.Name, methodMax, candidate.PartitionId, partitionMax, now, Session.Token) is { } observed)
+        {
+            _running.TrackScan();
+            return observed;
+        }
+        bool method = methodMax is int max && await RunningCount(candidate.Name, now) >= max;
+        return (method, !method && partitionMax is int cap && await PartitionRunningCount(candidate.PartitionId!, now) >= cap);
+    }
+
     private async Task<int> RunningCount(string name, long now) => UseServerQueries
         ? await _running.Count(entry => entry.Value.Name == name && entry.Value.LeaseUntil > now)
         : await CountActiveEntries("value.name", name, now);
@@ -27,8 +62,9 @@ public abstract partial class LibrarianJobStore
     {
         // Fall back whenever any queued document uses the older ordering layout,
         // so a rolling upgrade cannot hide work or change priority ordering.
-        if (await _dispatch.CountRange("value.orderVersion", minimum: 2, maximum: 2) != pending ||
-            await _dispatch.CountRange("value.order", minimum: "") != pending)
+        bool ordered = Session.ClaimOrdered ?? (await _dispatch.CountRange("value.orderVersion", minimum: 2, maximum: 2) == pending &&
+            await _dispatch.CountRange("value.order", minimum: "") == pending);
+        if (!ordered)
         {
             var entries = await _dispatch.Range("value.dueAt", maximum: now);
             DispatchCandidate[] eligible = entries.Select(entry => entry.Value)
@@ -54,7 +90,15 @@ public abstract partial class LibrarianJobStore
         // Librarian packages. A keyed head still needs its method's partition fairness check.
         if (UseServerQueries)
         {
-            var head = await _dispatch.Range("value.order", minimum: "", take: 16);
+            IReadOnlyList<LibrarianEntry<string, DispatchCandidate>> head;
+            if (Session.ClaimHead is { } documents)
+            {
+                var entries = new LibrarianEntry<string, DispatchCandidate>[documents.Length];
+                for (int i = 0; i < entries.Length; i++)
+                    entries[i] = LibrarianTable<string, DispatchCandidate>.Decode(documents[i]);
+                head = entries;
+            }
+            else head = await _dispatch.Range("value.order", minimum: "", take: 16);
             bool needsPartitionCheck = false;
             foreach (var entry in head)
             {

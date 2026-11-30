@@ -14,7 +14,21 @@ public abstract partial class LibrarianJobStore
     public Task<JobRecord?> Get(string id, CancellationToken cancellationToken = default)
     {
         ValidateId(id);
-        return ReadSnapshot(cancellationToken, async _ => await _jobs.Get(id) is { } job ? await WithPayload(job) : null, pointReadsOnly: true);
+        return Mutate(cancellationToken, async _ => await _jobs.Get(id) is { } job ? await WithPayload(job) : null,
+            lane: _readers, pointReadsOnly: true, probe: SupportsDocumentSnapshots ? Snapshot : null);
+
+        async ValueTask<(bool Complete, JobRecord? Result)> Snapshot(CancellationToken ct)
+        {
+            string document = _stringIds.Get(id);
+            string?[] rows = await ReadDocuments([Control, _jobs.Name, _payloads.Name], ["format", document, document], ct);
+            ValidateFormat(rows[0]);
+            JobRecord? job = LibrarianTable<string, JobRecord>.DecodeEntry(id, rows[1])?.Value;
+            if (job is null || job.Payload.Length != 0) return (true, job);
+            if (job.Id != id) return default;
+            string payload = LibrarianTable<string, string>.DecodeEntry(id, rows[2])?.Value
+                ?? throw new InvalidDataException("Missing immutable job payload.");
+            return (true, job with { Payload = payload });
+        }
     }
 
     private async ValueTask<JobRecord> WithPayload(JobRecord job) => job.Payload.Length != 0 ? job :

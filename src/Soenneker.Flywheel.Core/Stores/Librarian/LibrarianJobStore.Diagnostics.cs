@@ -1,4 +1,5 @@
 using Soenneker.Extensions.ValueTask;
+using Soenneker.Librarian.Abstractions.Queries;
 using Soenneker.Flywheel.Communication.Dtos;
 using Soenneker.Flywheel.Communication.Enums;
 using Soenneker.Flywheel.Communication.Logging.Dtos;
@@ -38,7 +39,7 @@ public abstract partial class LibrarianJobStore
             buffer.ExpiresAt = now + (long)HistoryRetention.TotalMilliseconds;
             await _logs.Set(job.Id, buffer).NoSync();
             return true;
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, jobId: lease.Job.Id, jobTables: AppendLogTables);
     }
 
     public Task<IReadOnlyList<JobLogEntry>> GetLogs(string jobId, int count = 200, CancellationToken cancellationToken = default, string? beforeId = null)
@@ -118,7 +119,7 @@ public abstract partial class LibrarianJobStore
 
     private async Task PruneServers(long now, int take)
     {
-        long cutoff = now - (long)InstanceGracePeriod.TotalMilliseconds;
+        long cutoff = NodesThrough(now);
         var candidates = await _nodes.Range("value.expiresAt", minimum: long.MinValue, maximum: cutoff, take: take, validateRange: false);
         foreach (var candidate in candidates)
         {
@@ -180,8 +181,11 @@ public abstract partial class LibrarianJobStore
     }
 
     private async Task<WorkerServerView> Server(string node, Node data, long now, bool includeHistory = false) =>
-        new(node, data.ExpiresAt, data.Workers, await WithPayloads((await _jobs.Find("owner", node)).Where(j =>
-            j.State == JobState.Running && j.LeaseUntil > now).OrderBy(j => j.LeaseUntil).ToArray(), _payloads))
+        ServerView(node, data, now, await WithPayloads((await _jobs.Find("owner", node)).Where(j =>
+            j.State == JobState.Running && j.LeaseUntil > now).OrderBy(j => j.LeaseUntil).ToArray(), _payloads), includeHistory);
+
+    private static WorkerServerView ServerView(string node, Node data, long now, JobRecord[] jobs, bool includeHistory) =>
+        new(node, data.ExpiresAt, data.Workers, jobs)
         { Pools = data.Pools ?? [new WorkerPoolCapacity("default", data.Workers)], WorkerHistory = includeHistory ? data.WorkerHistory ?? [] : [], ObservedAt = now };
 
     public Task<IReadOnlyList<WorkerServerView>> ListServers(int count = 200, CancellationToken cancellationToken = default)
@@ -189,10 +193,22 @@ public abstract partial class LibrarianJobStore
         ValidatePage(0, count);
         return ReadSnapshot<IReadOnlyList<WorkerServerView>>(cancellationToken, async now =>
         {
-            var result = new List<WorkerServerView>();
-            foreach (var entry in (await _nodes.Range("value.expiresAt", minimum: now + 1))
-                .OrderBy(p => p.Value.ExpiresAt).ThenBy(p => p.Key, StringComparer.Ordinal).Take(count))
-                result.Add(await Server(entry.Key, entry.Value, now));
+            var nodes = (await _nodes.Range("value.expiresAt", minimum: now + 1))
+                .OrderBy(p => p.Value.ExpiresAt).ThenBy(p => p.Key, StringComparer.Ordinal).Take(count).ToArray();
+            var result = new List<WorkerServerView>(nodes.Length);
+            if (UseServerQueries && nodes.Length > 1)
+            {
+                string[] owners = nodes.Select(entry => entry.Key).ToArray();
+                var jobs = await (await _jobs.Query()).Where(entry => owners.Contains(entry.Value.Owner!)).ToList(Session.Token);
+                var active = jobs.Select(entry => entry.Value).Where(job => job.State == JobState.Running && job.LeaseUntil > now);
+                var byOwner = (await WithPayloads(active.ToArray(), _payloads)).ToLookup(job => job.Owner, StringComparer.Ordinal);
+                foreach (var entry in nodes)
+                    result.Add(ServerView(entry.Key, entry.Value, now, byOwner[entry.Key].OrderBy(job => job.LeaseUntil).ToArray(), false));
+            }
+            else
+            {
+                foreach (var entry in nodes) result.Add(await Server(entry.Key, entry.Value, now));
+            }
             return result;
         });
     }
@@ -205,17 +221,29 @@ public abstract partial class LibrarianJobStore
     }
 
     public Task<int> GetServerCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async now => await _nodes.CountRange("value.expiresAt", minimum: now + 1));
+        Mutate(cancellationToken, async now => await _nodes.CountRange("value.expiresAt", minimum: now + 1), lane: _readers,
+            probe: SupportsDocumentSnapshots ? ProbeServerCount : null);
+
+    private async ValueTask<(bool Complete, int Result)> ProbeServerCount(CancellationToken token)
+    {
+        long now = await _clock(token);
+        var count = await ProbeCount(_nodes.Name, "value.expiresAt", now + 1, null, token);
+        return (count.Complete, checked((int)count.Result));
+    }
 
     public Task<int> GetTotalWorkerCount(CancellationToken cancellationToken = default) =>
         ReadSnapshot(cancellationToken, async now => (await _nodes.Range("value.expiresAt", minimum: now + 1)).Sum(n => n.Value.Workers));
 
+    private Task<long> StateCount(JobState state, CancellationToken ct, [System.Runtime.CompilerServices.CallerMemberName] string operation = "") =>
+        Mutate(ct, async _ => (long)await _jobs.Count("state", state.Value), lane: _readers, operation: operation,
+            probe: SupportsDocumentSnapshots ? token => ProbeCount(_jobs.Name, "value.state", state.Value, state.Value, token) : null);
+
     public Task<long> GetSucceededCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async _ => (long)await _jobs.Count("state", JobState.Succeeded.Value));
+        StateCount(JobState.Succeeded, cancellationToken);
 
     public Task<long> GetFailedCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async _ => (long)await _jobs.Count("state", JobState.DeadLettered.Value));
+        StateCount(JobState.DeadLettered, cancellationToken);
 
     public Task<long> GetRunningCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async _ => (long)await _jobs.Count("state", JobState.Running.Value));
+        StateCount(JobState.Running, cancellationToken);
 }

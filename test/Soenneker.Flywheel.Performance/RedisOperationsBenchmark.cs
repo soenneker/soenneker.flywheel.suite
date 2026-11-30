@@ -23,12 +23,74 @@ public static class RedisOperationsBenchmark
         using ConnectionMultiplexer connection = await ConnectionMultiplexer.ConnectAsync(Environment.GetEnvironmentVariable("FLYWHEEL_TEST_REDIS") ?? "localhost:16379");
         IDatabase db = connection.GetDatabase();
         IServer server = connection.GetServer((await db.IdentifyEndpointAsync("performance"))!);
+        var commandKinds = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (RedisResult entry in (RedisResult[])(await db.ExecuteAsync("COMMAND"))!)
+        {
+            var description = (RedisResult[])entry!;
+            string[] flags = (string[])description[2]!;
+            bool writes = Array.IndexOf(flags, "write") >= 0;
+            if (writes || Array.IndexOf(flags, "readonly") >= 0)
+                commandKinds[(string)description[0]!] = writes;
+        }
         var results = new List<object>();
         string payload = JsonSerializer.Serialize(new { Value = new string('x', 4096) });
         EnqueueRequest Request(string name = "work") => new(name, payload, new JobPolicy(), TimeSpan.Zero);
 
         await Scenario("idle", async (store, measure) => await measure(() => store.Claim("idle", TimeSpan.FromMinutes(10)), 100));
+        await Scenario("claim", async (store, measure) =>
+        {
+            for (int i = 0; i < 150; i++) await store.Enqueue(Request());
+            await measure(async () =>
+            {
+                if (await store.Claim("worker", TimeSpan.FromMinutes(10)) is null) throw new Exception("Claim failed");
+            }, 100);
+        });
+        foreach (var (scenario, outcome, maxAttempts) in new[] { ("finish-succeeded", JobOutcome.Succeeded, 1),
+                     ("finish-dead-lettered", JobOutcome.Failed, 1), ("finish-retry", JobOutcome.Failed, 2) })
+        {
+            await Scenario(scenario, async (store, measure) =>
+            {
+                var leases = new Queue<JobLease>();
+                for (int i = 0; i < 150; i++)
+                {
+                    await store.Enqueue(Request() with { Policy = new JobPolicy { MaxAttempts = maxAttempts } });
+                    leases.Enqueue(await store.Claim("worker", TimeSpan.FromMinutes(10)) ?? throw new Exception("Claim failed"));
+                }
+                await measure(async () =>
+                {
+                    if (!await store.Finish(leases.Dequeue(), outcome, null, TimeSpan.Zero)) throw new Exception("Completion failed");
+                }, 100);
+            });
+        }
+        await Scenario("get", async (store, measure) =>
+        {
+            string id = await store.Enqueue(Request());
+            await measure(async () =>
+            {
+                if ((await store.Get(id))?.Payload != payload) throw new Exception("Job read failed");
+            }, 100);
+        });
         await Scenario("idle-maintenance", async (store, measure) => await measure(() => store.Maintain(100), 100));
+        await Scenario("maintenance-future-job", async (store, measure) =>
+        {
+            await store.Enqueue(Request() with { Delay = TimeSpan.FromHours(1) });
+            await measure(() => store.Maintain(100), 100);
+        });
+        await Scenario("queue-counts", async (store, measure) =>
+        {
+            await store.Enqueue(Request());
+            await measure(() => store.GetQueueCounts(), 100);
+        });
+        await Scenario("running-count", async (store, measure) =>
+        {
+            await store.Enqueue(Request());
+            await measure(() => store.GetRunningCount(), 100);
+        });
+        await Scenario("servers-20", async (store, measure) =>
+        {
+            for (int i = 0; i < 20; i++) await store.Heartbeat("host-" + i, 1, TimeSpan.FromMinutes(5));
+            await measure(() => store.ListServers(), 100);
+        });
         await Scenario("idle-recorder", async (store, measure) =>
         {
             Func<System.Threading.CancellationToken, Task<bool>> record = store.SampleLiveActivity;
@@ -98,18 +160,24 @@ public static class RedisOperationsBenchmark
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     using Process process = Process.GetCurrentProcess();
                     double redisCpu = await RedisCpu();
+                    var initialData = await DataCommands();
                     long commands = await Commands();
                     TimeSpan processCpu = process.TotalProcessorTime;
                     long allocated = GC.GetTotalAllocatedBytes(true);
+                    long clientOperations = connection.OperationCount;
                     long started = Stopwatch.GetTimestamp();
                     for (int i = 0; i < iterations; i++) await operation();
                     double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    clientOperations = connection.OperationCount - clientOperations;
                     long bytes = GC.GetTotalAllocatedBytes(true) - allocated;
                     double cpuMilliseconds = (process.TotalProcessorTime - processCpu).TotalMilliseconds;
                     long commandCount = await Commands() - commands - 1; // Exclude the ending INFO.
+                    var finalData = await DataCommands();
                     double redisCpuMilliseconds = (await RedisCpu() - redisCpu) * 1000;
                     results.Add(new { Scenario = name, WarmupIterations = warmupIterations, Iterations = iterations, MillisecondsPerOperation = elapsed / iterations,
-                        BytesPerOperation = bytes / iterations, RedisCommandsPerOperation = (double)commandCount / iterations,
+                        ClientCommandsPerOperation = (double)clientOperations / iterations, BytesPerOperation = bytes / iterations, RedisCommandsPerOperation = (double)commandCount / iterations,
+                        RedisReadCommandsPerOperation = (double)(finalData.Reads - initialData.Reads) / iterations,
+                        RedisWriteCommandsPerOperation = (double)(finalData.Writes - initialData.Writes) / iterations,
                         ProcessCpuMillisecondsPerOperation = cpuMilliseconds / iterations,
                         RedisCpuMillisecondsPerOperation = redisCpuMilliseconds / iterations });
                 });
@@ -120,6 +188,21 @@ public static class RedisOperationsBenchmark
                 await foreach (RedisKey key in server.KeysAsync(pattern: prefix + "*")) await db.KeyDeleteAsync(key);
             }
         }
+        async Task<(long Reads, long Writes)> DataCommands()
+        {
+            long reads = 0, writes = 0;
+            foreach (var pair in (await server.InfoAsync("commandstats")).SelectMany(group => group))
+            {
+                const string prefix = "cmdstat_";
+                if (!pair.Key.StartsWith(prefix, StringComparison.Ordinal) || !commandKinds.TryGetValue(pair.Key[prefix.Length..], out bool write)) continue;
+                string first = pair.Value.Split(',', 2)[0];
+                long calls = long.Parse(first.AsSpan("calls=".Length), System.Globalization.CultureInfo.InvariantCulture);
+                if (write) writes += calls;
+                else reads += calls;
+            }
+            return (reads, writes);
+        }
+
         async Task<long> Commands()
         {
             IGrouping<string, KeyValuePair<string, string>>[] info = await server.InfoAsync("stats");

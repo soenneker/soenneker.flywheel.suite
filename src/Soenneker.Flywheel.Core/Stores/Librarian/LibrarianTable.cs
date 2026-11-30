@@ -42,6 +42,11 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
 
     public bool Touched { get; private set; }
     private bool _scanned;
+    public void TrackScan()
+    {
+        Touched = true;
+        _scanned = true;
+    }
 
     public void AddConditions(List<LibrarianCondition> conditions, string controlContainer, string?[]? revisions, int index)
     {
@@ -86,7 +91,7 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         return await query.Count(predicate, _token).NoSync();
     }
 
-    private string Id(TKey key)
+    internal string Id(TKey key)
     {
         if (_ids.TryGetValue(key, out string? id)) return id;
         id = typeof(TKey) == typeof(string) && key is string text ? _stringIds.Get(text) :
@@ -94,6 +99,9 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         _ids.Add(key, id);
         return id;
     }
+
+    private Dictionary<string, string?>? _prefetched;
+    public void SeedRead(string id, string? raw) => (_prefetched ??= new(StringComparer.Ordinal)).TryAdd(id, raw);
 
     public void Bind(ILibrarianDatabase database, LibrarianStringIds stringIds, CancellationToken token)
     {
@@ -123,6 +131,7 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         _opening = null;
         _writes.Clear();
         _reads.Clear();
+        _prefetched?.Clear();
         _ids.Clear();
         Touched = false;
         _scanned = false;
@@ -133,8 +142,11 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         Touched = true;
         _token.ThrowIfCancellationRequested();
         if (_writes.TryGetValue(id, out string? value) || _reads.TryGetValue(id, out value)) return value;
-        var container = await GetContainer().NoSync();
-        value = await container.GetItem(id, _token).NoSync();
+        if (_prefetched is null || !_prefetched.Remove(id, out value))
+        {
+            var container = await GetContainer().NoSync();
+            value = await container.GetItem(id, _token).NoSync();
+        }
         _reads.Add(id, value);
         return value;
     }
@@ -161,13 +173,18 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     public async ValueTask<LibrarianEntry<TKey, TValue>?> GetEntry(TKey key)
     {
         string? raw = await Read(Id(key)).NoSync();
+        return DecodeEntry(key, raw);
+    }
+
+    internal static LibrarianEntry<TKey, TValue>? DecodeEntry(TKey key, string? raw)
+    {
         if (raw is null) return null;
         var entry = Decode(raw);
         if (!EqualityComparer<TKey>.Default.Equals(key, entry.Key)) throw new InvalidDataException("Librarian document key mismatch.");
         return entry;
     }
 
-    private static LibrarianEntry<TKey, TValue> Decode(string raw) =>
+    internal static LibrarianEntry<TKey, TValue> Decode(string raw) =>
         JsonUtil.Deserialize<LibrarianEntry<TKey, TValue>>(raw, LibraryJsonContext.Get<LibrarianEntry<TKey, TValue>>()) ?? throw new InvalidDataException("Invalid Flywheel document.");
 
     public async ValueTask<TValue?> Get(TKey key) => await GetEntry(key).NoSync() is { } entry ? entry.Value : default;

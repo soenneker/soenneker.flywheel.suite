@@ -6,15 +6,12 @@ namespace Soenneker.Flywheel.Core.Stores.Librarian;
 
 public abstract partial class LibrarianJobStore
 {
-    public Task<ScheduleDefinitionView?> GetRecurringDefinition(string id, CancellationToken cancellationToken = default)
+    public async Task<ScheduleDefinitionView?> GetRecurringDefinition(string id, CancellationToken cancellationToken = default)
     {
         ValidateId(id);
-        return ReadSnapshot<ScheduleDefinitionView?>(cancellationToken, async _ =>
-        {
-            var s = await _schedules.Get(id);
-            return s is null ? null : new(id, new(s.Job.Name, s.Job.Payload, s.Job.Policy, s.Interval,
-                s.Cron, s.TimeZoneId, s.IncludeSeconds, s.Enabled, s.Revision, s.Job.Description, s.CoalesceOccurrences));
-        });
+        var s = await ReadItem(id, static state => state.Schedules, cancellationToken);
+        return s is null ? null : new(id, new(s.Job.Name, s.Job.Payload, s.Job.Policy, s.Interval,
+            s.Cron, s.TimeZoneId, s.IncludeSeconds, s.Enabled, s.Revision, s.Job.Description, s.CoalesceOccurrences));
     }
 
     public Task<bool> UpdateRecurring(string id, ScheduleUpdate update, CancellationToken cancellationToken = default)
@@ -38,7 +35,7 @@ public abstract partial class LibrarianJobStore
                 TimeZoneId = update.TimeZoneId, IncludeSeconds = update.IncludeSeconds, DueAt = next,
                 Enabled = update.Enabled, CoalesceOccurrences = update.CoalesceOccurrences, Revision = existing.Revision + 1 });
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<bool> SetRecurringEnabled(string id, bool enabled, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -54,7 +51,7 @@ public abstract partial class LibrarianJobStore
                 ?? throw new ArgumentException("Cron expression has no future occurrence.");
             await _schedules.Set(id, s with { Enabled = enabled, DueAt = next, Revision = s.Revision + 1 });
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<bool> SetRecurringCoalescing(string id, bool coalesceOccurrences, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -67,7 +64,7 @@ public abstract partial class LibrarianJobStore
             if (s.CoalesceOccurrences == coalesceOccurrences) return true;
             await _schedules.Set(id, s with { CoalesceOccurrences = coalesceOccurrences, Revision = s.Revision + 1 });
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<bool> DeleteRecurring(string id, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -79,18 +76,15 @@ public abstract partial class LibrarianJobStore
             if (s is null || s.Job.IsSystem || expectedRevision is { } revision && revision != s.Revision) return false;
             await _schedules.Remove(id);
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
-    public Task<EnqueueRequest?> GetManualDefinition(string id, CancellationToken cancellationToken = default)
+    public async Task<EnqueueRequest?> GetManualDefinition(string id, CancellationToken cancellationToken = default)
     {
         ValidateId(id);
-        return ReadSnapshot<EnqueueRequest?>(cancellationToken, async _ =>
-        {
-            var definition = await _manualJobs.Get(id);
-            return definition is null ? null : new(definition.Job.Name, definition.Job.Payload, definition.Job.Policy,
-                TimeSpan.Zero, Description: definition.Job.Description);
-        });
+        var definition = await ReadItem(id, static state => state.ManualJobs, cancellationToken);
+        return definition is null ? null : new(definition.Job.Name, definition.Job.Payload, definition.Job.Policy,
+            TimeSpan.Zero, Description: definition.Job.Description);
     }
 
     public Task<bool> UpdateManual(string id, EnqueueRequest request, CancellationToken cancellationToken = default)
@@ -104,7 +98,7 @@ public abstract partial class LibrarianJobStore
             if (existing is null || existing.Job.IsSystem) return false;
             await _manualJobs.Set(id, existing with { Job = job });
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<bool> DeleteManual(string id, CancellationToken cancellationToken = default)
@@ -116,6 +110,6 @@ public abstract partial class LibrarianJobStore
             if (existing is null || existing.Job.IsSystem) return false;
             await _manualJobs.Remove(id);
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 }

@@ -14,6 +14,7 @@ public abstract partial class LibrarianJobStore
     private readonly LibrarianStringIds _stringIds = new();
     private readonly string[] _controlIds;
     private readonly string[] _claimControlIds;
+    private readonly string[] _finishControlIds;
     private readonly string[] _sampleControlIds;
     private readonly Func<CancellationToken, ValueTask<long>> _clock;
     private readonly bool _ownsDatabase;
@@ -26,11 +27,19 @@ public abstract partial class LibrarianJobStore
 
     protected virtual ValueTask BeforeOperation(CancellationToken token) => ValueTask.CompletedTask;
 
+    /// <summary>Optionally reads claim counts and the supplied control documents in one atomic snapshot.
+    /// A zero count completes the claim. A null snapshot uses the standard Librarian reads.</summary>
+    protected virtual ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head)?> ReadClaimSnapshot(string[] controlIds, CancellationToken token) =>
+        ValueTask.FromResult<(int, bool?, string?[], string[]?)?>(null);
+
+    protected virtual ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
+        string? sampleId, string? idleId, string[] controls, CancellationToken token) => new(result: null);
+
     private Task<T> ReadSnapshot<T>(CancellationToken token, Func<long, Task<T>> action, bool pointReadsOnly = false, [CallerMemberName] string operation = "") =>
         Mutate(token, action, lane: _readers, pointReadsOnly: pointReadsOnly, operation: operation);
 
     private async Task<T> Mutate<T>(CancellationToken cancellationToken, Func<long, Task<T>> action, bool publishChanges = true, StoreLane? lane = null, bool pointReadsOnly = false,
-        string[]? controlIds = null, [CallerMemberName] string operation = "")
+        string[]? controlIds = null, string? jobId = null, string[]? jobTables = null, Func<T>? emptyClaimResult = null, Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe = null, [CallerMemberName] string operation = "")
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_operationTimeout);
@@ -52,7 +61,7 @@ public abstract partial class LibrarianJobStore
                     FlywheelStorageMetrics.GateWait.Record(System.Diagnostics.Stopwatch.GetElapsedTime(waiting).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds).NoSync();
+                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds, jobId, jobTables, emptyClaimResult, probe).NoSync();
                     FlywheelStorageMetrics.Duration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     if (committed) return result;
@@ -71,22 +80,69 @@ public abstract partial class LibrarianJobStore
         finally { Interlocked.Decrement(ref lane.Pending); }
     }
 
-    private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds)
+    private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds, string? jobId, string[]? jobTables, Func<T>? emptyClaimResult,
+        Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await BeforeOperation(ct).NoSync();
         ILibrarianContainer control = await _database.GetContainer(Control, ct).NoSync();
+        if (probe is not null)
+        {
+            var snapshot = await probe(ct).NoSync();
+            if (snapshot.Complete) return (true, snapshot.Result);
+        }
+        var claim = emptyClaimResult is not null ? await ReadClaimSnapshot(_claimControlIds, ct).NoSync() : null;
+        Session.ClaimPending = claim?.Pending;
+        Session.ClaimOrdered = claim?.Ordered;
+        Session.ClaimHead = claim?.Head;
+        if (claim?.Pending == 0) return (true, emptyClaimResult!());
         ILibrarianTable[] tables = Session.Tables;
         foreach (ILibrarianTable table in tables)
             table.Bind(_database, _stringIds, ct);
         try
         {
+            Session.Token = ct;
             Session.NotifyServers = false;
-            string?[]? controlValues = pointReadsOnly ? null : await control.GetItems(controlIds ?? _controlIds, ct).NoSync();
-            Session.LifecycleRevision = controlValues?[1];
+            string?[]? controlValues = claim?.Revisions;
+            Session.FeedKey = null;
+            Session.FeedValue = null;
+            long? sampledAt = null;
+            if (SupportsDocumentSnapshots && controlIds == _sampleControlIds)
+            {
+                long timestamp = await _clock(ct).NoSync();
+                sampledAt = timestamp;
+                string sampleId = _samples.Id(timestamp / 1000 * 1000);
+                string idleId = _idle.Id("latest");
+                Session.Activity = await ReadActivitySnapshot(ScheduledUpperBound(timestamp), LiveThrough(timestamp), sampleId, idleId, _sampleControlIds, ct);
+                if (Session.Activity is { } activity)
+                {
+                    controlValues = activity.Revisions;
+                    _jobs.TrackScan();
+                    _live.TrackScan();
+                    _samples.TrackScan();
+                    _samples.SeedRead(sampleId, activity.Sample);
+                    _idle.SeedRead(idleId, activity.Idle);
+                }
+            }
+            if (SupportsDocumentSnapshots && jobTables is not null && jobId is not null)
+            {
+                string[] controls = pointReadsOnly ? FormatId : controlIds ?? _controlIds;
+                Session.FeedKey = publishChanges ? FeedKeys[Shard(jobId)] : null;
+                if (jobTables == FinishTables || jobTables == TerminalFinishTables || jobTables == InsertTables) sampledAt = await _clock(ct).NoSync();
+                controlValues = await ReadJobDocuments(controls, jobTables, jobId, sampledAt, Session.FeedKey, ct).NoSync();
+                if (Session.FeedKey is not null) Session.FeedValue = controlValues[^1];
+            }
+            else if (!pointReadsOnly && controlValues is null)
+                controlValues = await control.GetItems(controlIds ?? _controlIds, ct).NoSync();
+            if (claim.HasValue)
+            {
+                _jobs.TrackScan();
+                _dispatch.TrackScan();
+            }
+            Session.LifecycleRevision = pointReadsOnly ? null : controlValues?[1];
             string? format = controlValues is null ? await control.GetItem("format", ct).NoSync() : controlValues[0];
-            if (format is not (null or "4" or "5")) throw new InvalidDataException("Unsupported Flywheel Librarian format.");
-            long now = await _clock(ct).NoSync();
+            ValidateFormat(format);
+            long now = sampledAt ?? await _clock(ct).NoSync();
             T result = default!;
             InvalidDataException? inconsistent = null;
             try { result = await action(now).NoSync(); }
@@ -97,6 +153,8 @@ public abstract partial class LibrarianJobStore
                 writeCount += table.WriteCount;
                 if (table.Touched) touchedCount++;
             }
+            if (writeCount == 0 && inconsistent is null && Session.Activity is { PruneLive: false, PruneSamples: false })
+                return (true, result);
             var writes = new List<LibrarianWrite>(writeCount + (writeCount == 0 ? 0 : touchedCount + 3));
             var conditions = new List<LibrarianCondition>(touchedCount + 3);
             for (int i = 0; i < tables.Length; i++)
@@ -104,7 +162,7 @@ public abstract partial class LibrarianJobStore
                 ILibrarianTable table = tables[i];
                 if (!table.Touched) continue;
                 table.AddWrites(writes);
-                table.AddConditions(conditions, Control, controlValues, controlIds is null ? i + 2 : Array.IndexOf(controlIds, table.Name));
+                table.AddConditions(conditions, Control, pointReadsOnly ? null : controlValues, controlIds is null ? i + 2 : Array.IndexOf(controlIds, table.Name));
             }
             conditions.Add(new LibrarianCondition(Control, "format", format));
             if (_idle.Touched) conditions.Add(new LibrarianCondition(Control, "revision", Session.LifecycleRevision));
@@ -126,7 +184,7 @@ public abstract partial class LibrarianJobStore
                 if (changes.Length != 0)
                 {
                     string feedKey = FeedKeys[Shard(changes[0].JobId ?? changes[0].Kind)];
-                    string? previous = await control.GetItem(feedKey, ct).NoSync();
+                    string? previous = feedKey == Session.FeedKey ? Session.FeedValue : await control.GetItem(feedKey, ct).NoSync();
                     string? previousId = previous is null ? null : JsonUtil.Deserialize<StoreRevision>(previous, LibraryJsonContext.Get<StoreRevision>())!.Revision;
                     writes.Add(new LibrarianWrite(Control, feedKey, JsonUtil.Serialize(new StoreRevision(next, previousId, changes), LibraryJsonContext.Get<StoreRevision>())!));
                     // One unconditional tip lets every idle watcher poll a single key.
@@ -142,7 +200,15 @@ public abstract partial class LibrarianJobStore
                 return (true, result);
             return (false, default!);
         }
-        finally { foreach (ILibrarianTable table in tables) table.Reset(); }
+        finally
+        {
+            Session.FeedKey = null;
+            Session.FeedValue = null;
+            Session.Activity = null;
+            Session.ClaimHead = null;
+            Session.Token = default;
+            foreach (ILibrarianTable table in tables) table.Reset();
+        }
     }
     private JobChange[] Changes()
     {

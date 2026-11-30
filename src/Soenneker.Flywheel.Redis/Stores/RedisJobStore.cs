@@ -9,6 +9,37 @@ namespace Soenneker.Flywheel.Redis;
 
 public sealed class RedisJobStore : LibrarianJobStore
 {
+    private readonly RedisStoreReader? _reader;
+
+    protected override ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head)?> ReadClaimSnapshot(string[] controlIds, CancellationToken token) =>
+        _reader is null ? base.ReadClaimSnapshot(controlIds, token) : _reader.Read(controlIds, token);
+
+    protected override ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
+        string? sampleId, string? idleId, string[] controls, CancellationToken token) =>
+        _reader!.Activity(queuedThrough, liveThrough, sampleId, idleId, controls, token);
+
+    protected override ValueTask<long?> ReadCount(string container, string? path, object? minimum, object? maximum, CancellationToken token) =>
+        _reader!.Count(container, path, minimum, maximum, token);
+
+    protected override bool SupportsDocumentSnapshots => _reader is not null;
+    protected override ValueTask<string?[]> ReadDocuments(string[] containers, string[] ids, CancellationToken token) =>
+        _reader!.Documents(containers, ids, token);
+
+    protected override ValueTask<bool> IsMaintenanceEmpty(CancellationToken token) => _reader!.IsMaintenanceEmpty(token);
+
+    protected override bool SupportsMaintenanceSnapshot => _reader is not null;
+
+    protected override async ValueTask<(bool Recovery, bool Schedules, bool Prune)?> ReadMaintenanceSnapshot(long now,
+        long completedThrough, long historyThrough, long liveThrough, long nodesThrough,
+        string instanceOffsetId, string retentionOffsetId, string retiredScheduleId, CancellationToken token) =>
+        await _reader!.Maintenance(now, completedThrough, historyThrough, liveThrough, nodesThrough,
+            instanceOffsetId, retentionOffsetId, retiredScheduleId, token).ConfigureAwait(false);
+
+    protected override ValueTask<(bool Method, bool Partition)?> ReadConcurrencyLimits(string method, int? methodLimit,
+        string? partition, int? partitionLimit, long now, CancellationToken token) =>
+        _reader is null ? base.ReadConcurrencyLimits(method, methodLimit, partition, partitionLimit, now, token)
+            : _reader.Limits(method, methodLimit, partition, partitionLimit, now, token);
+
     public override bool IsTransientFailure(Exception error) => error is RedisConnectionException || base.IsTransientFailure(error);
 
     protected override bool UseServerQueries => true;
@@ -25,18 +56,22 @@ public sealed class RedisJobStore : LibrarianJobStore
     public RedisJobStore(Func<CancellationToken, Task<IDatabase>> database, string storageNamespace,
         TimeSpan? historyRetention = null, bool retainCompletedJobs = true, string keyPrefix = "flywheel",
         TimeSpan? operationTimeout = null) : this(
-        new RedisLibrarianDatabase(storageNamespace, ct => new ValueTask<IDatabase>(database(ct)), keyPrefix: keyPrefix),
+        new RedisStoreReader(storageNamespace, keyPrefix, ct => new ValueTask<IDatabase>(database(ct))),
         historyRetention, retainCompletedJobs, operationTimeout)
     {
     }
 
-    internal RedisJobStore(RedisLibrarianDatabase database, FlywheelRedisOptions options, FlywheelOptions? runtimeOptions)
-        : this(database, options.HistoryRetention, options.RetainCompletedJobs, runtimeOptions?.GetStorageOperationTimeout(), ownsDatabase: false) { }
+    private RedisJobStore(RedisStoreReader claims, TimeSpan? historyRetention, bool retainCompletedJobs, TimeSpan? operationTimeout)
+        : this(claims.Database, claims, historyRetention, retainCompletedJobs, operationTimeout) { }
 
-    private RedisJobStore(RedisLibrarianDatabase database, TimeSpan? historyRetention, bool retainCompletedJobs, TimeSpan? operationTimeout,
+    internal RedisJobStore(RedisLibrarianDatabase database, RedisStoreReader claims, FlywheelRedisOptions options, FlywheelOptions? runtimeOptions)
+        : this(database, claims, options.HistoryRetention, options.RetainCompletedJobs, runtimeOptions?.GetStorageOperationTimeout(), ownsDatabase: false) { }
+
+    private RedisJobStore(RedisLibrarianDatabase database, RedisStoreReader claims, TimeSpan? historyRetention, bool retainCompletedJobs, TimeSpan? operationTimeout,
         bool ownsDatabase = true) : base(database,
         historyRetention, retainCompletedJobs, ownsDatabase: ownsDatabase,
         clock: async ct => (await database.GetServerTime(ct).ConfigureAwait(false)).ToUnixTimeMilliseconds(), operationTimeout: operationTimeout)
     {
+        _reader = claims.ReadsFrom(database) ? claims : null;
     }
 }

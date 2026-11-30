@@ -6,6 +6,13 @@ namespace Soenneker.Flywheel.Core.Stores.Librarian;
 
 internal sealed class LibrarianSession
 {
+    internal int? ClaimPending;
+    internal bool? ClaimOrdered;
+    internal string[]? ClaimHead;
+    internal string? FeedKey;
+    internal string? FeedValue;
+    internal LibrarianActivitySnapshot? Activity;
+    internal CancellationToken Token;
     internal bool NotifyServers;
     internal string? LifecycleRevision;
     internal readonly ILibrarianTable[] Tables;

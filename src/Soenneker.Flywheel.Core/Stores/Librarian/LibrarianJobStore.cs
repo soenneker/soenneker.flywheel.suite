@@ -61,6 +61,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
         if (_operationTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(operationTimeout));
         LibrarianSession state = _normal.State;
         _claimControlIds = ["format", "revision", state.Dispatch.Name, state.Jobs.Name, state.Running.Name, state.PartitionTurns.Name];
+        _finishControlIds = ["format", "revision", state.Dispatch.Name, state.Running.Name];
         _sampleControlIds = ["format", "revision", state.Live.Name, state.Samples.Name, state.Jobs.Name];
         _controlIds = ["format", "revision", .. _normal.State.Tables.Select(table => table.Name)];
     }
@@ -121,10 +122,10 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
         }
         if (job.State == JobState.Scheduled)
             await _dispatch.Set(job.Id, new DispatchCandidate(job.Id, job.Name, job.ApplicationVersion, job.Policy.Priority.Value, job.DueAt, job.TargetNodeId, PartitionId(job), job.QueueRank)).NoSync();
-        else await _dispatch.Remove(job.Id).NoSync();
+        else if (previous?.State == JobState.Scheduled) await _dispatch.Remove(job.Id).NoSync();
         if (job.State == JobState.Running)
             await _running.Set(job.Id, new RunningEntry(job.Name, job.LeaseUntil, PartitionId(job))).NoSync();
-        else await _running.Remove(job.Id).NoSync();
+        else if (previous?.State == JobState.Running) await _running.Remove(job.Id).NoSync();
         if (PartitionId(job) is { } partitionId)
         {
             if (job.State == JobState.Scheduled && await _partitionTurns.GetEntry(partitionId) is null)
@@ -158,7 +159,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 await _dedupe.Set(key, job.Id).NoSync();
             }
             return await Insert(job, (long)request.Delay.TotalMilliseconds, now);
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, jobId: job.Id, jobTables: InsertTables);
     }
 
     public Task<string> EnqueueForCurrentInstance(EnqueueRequest request, string applicationVersion, string instanceId,
@@ -174,7 +175,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             if ((await _versions.GetEntry(key)) is { Value: var existing }) return existing;
             await _versions.Set(key, job.Id).NoSync();
             return await Insert(job, (long)request.Delay.TotalMilliseconds, now);
-        }, pointReadsOnly: true);
+        }, pointReadsOnly: true, jobId: job.Id, jobTables: InsertTables);
     }
 
     public Task ConfigureMethod(string name, MethodPolicy policy, CancellationToken cancellationToken = default)
@@ -227,8 +228,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
         long milliseconds = Duration(duration);
         return Mutate<JobLease?>(ct, async now =>
         {
-            int pending = await _dispatch.CountAll();
-            if (pending != await _jobs.Count("state", JobState.Scheduled.Value))
+            int pending = Session.ClaimPending ?? await _dispatch.CountAll();
+            if (Session.ClaimPending is null && pending != await _jobs.Count("state", JobState.Scheduled.Value))
                 throw new InvalidDataException("Required dispatch metadata is missing or inconsistent.");
             if (pending == 0) return null;
             var blocked = new HashSet<string>(StringComparer.Ordinal);
@@ -247,19 +248,16 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 if (configured is not null)
                 {
                     if (configured.RateLimit is not null) usage = await _rates.Get(candidate.Name);
-                    if ((configured.MaxConcurrency is { } max && await RunningCount(candidate.Name, now) >= max) ||
-                        (configured.RateLimit is { } limit && usage.Until > now && usage.Count >= limit))
+                    if (configured.RateLimit is { } limit && usage.Until > now && usage.Count >= limit)
                     {
                         blocked.Add(candidate.Name);
                         continue;
                     }
+                    var blockedByLimit = await ConcurrencyLimits(candidate, configured.MaxConcurrency, configured.MaxConcurrencyPerPartition, now);
+                    if (blockedByLimit.Method) { blocked.Add(candidate.Name); continue; }
+                    if (blockedByLimit.Partition) { blockedPartitions.Add(candidate.PartitionId!); continue; }
                 }
-                if (candidate.PartitionId is { } partitionId && configured?.MaxConcurrencyPerPartition is { } partitionMax &&
-                    await PartitionRunningCount(partitionId, now) >= partitionMax)
-                {
-                    blockedPartitions.Add(partitionId);
-                    continue;
-                }
+                if (SupportsDocumentSnapshots) await ReadClaimDocuments(candidate.Id, now, Session.Token);
                 JobRecord job = await _jobs.Get(candidate.Id) ?? throw new InvalidDataException("Dispatch document has no job.");
                 if (job.State != JobState.Scheduled || job.DueAt != candidate.DueAt || job.Name != candidate.Name ||
                     job.ApplicationVersion != candidate.ApplicationVersion || job.TargetNodeId != candidate.TargetNodeId || job.Policy.Priority.Value != candidate.Priority ||
@@ -285,7 +283,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 return new JobLease(await WithPayload(claimed), claimed.Token!, claimed.Version);
             }
             return null;
-        }, controlIds: _claimControlIds);
+        }, controlIds: _claimControlIds, emptyClaimResult: static () => null);
     }
 
     private async ValueTask<JobRecord?> Owned(JobLease lease, long now) =>
@@ -333,7 +331,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             await _jobs.Set(job.Id, renewed);
             await _running.Set(job.Id, new RunningEntry(job.Name, renewed.LeaseUntil, PartitionId(job)));
             return job.CancelRequested ? LeaseStatus.CancellationRequested : LeaseStatus.Renewed;
-        }, publishChanges: false, lane: _renewals, pointReadsOnly: true);
+        }, publishChanges: false, lane: _renewals, pointReadsOnly: true, jobId: lease.Job.Id, jobTables: RenewalTables);
     }
 
     public Task<bool> Finish(JobLease lease, JobOutcome outcome, string? error, TimeSpan retryDelay,
@@ -355,7 +353,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             await Save(finished, now, job);
             await AdvanceChain(finished, now);
             return true;
-        }, lane: _completions);
+        }, lane: _completions, controlIds: _finishControlIds, jobId: lease.Job.Id,
+            jobTables: outcome == JobOutcome.Failed && lease.Job.Policy?.MaxAttempts > 1 ? FinishTables : TerminalFinishTables);
     }
 
     public Task<bool> Cancel(string id, CancellationToken cancellationToken = default)

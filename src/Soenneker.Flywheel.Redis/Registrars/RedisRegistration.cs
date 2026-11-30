@@ -35,7 +35,7 @@ public static class RedisRegistration
         if (connectionFactory is null)
             builder.Services.AddRedisClientAsSingleton();
         builder.Services.AddSingleton(options);
-        builder.Services.AddKeyedSingleton<RedisLibrarianDatabase>(LibrarianServiceKey, (sp, _) =>
+        builder.Services.AddSingleton<RedisStoreReader>(sp =>
         {
             var storage = sp.GetRequiredService<FlywheelRedisOptions>();
             Func<CancellationToken, ValueTask<IDatabase>> database;
@@ -47,12 +47,13 @@ public static class RedisRegistration
             else
                 database = async ct => (await connectionFactory(sp, ct).ConfigureAwait(false)).GetDatabase(storage.Database);
 
-            return new RedisLibrarianDatabase(sp.GetService<FlywheelOptions>()?.GetStorageName(storage.Namespace) ?? storage.Namespace,
-                database, keyPrefix: storage.KeyPrefix);
+            return new RedisStoreReader(sp.GetService<FlywheelOptions>()?.GetStorageName(storage.Namespace) ?? storage.Namespace,
+                storage.KeyPrefix, database);
         });
+        builder.Services.AddKeyedSingleton<RedisLibrarianDatabase>(LibrarianServiceKey, (sp, _) => sp.GetRequiredService<RedisStoreReader>().Database);
         builder.Services.AddSingleton(sp => new RedisJobStore(
             sp.GetRequiredKeyedService<RedisLibrarianDatabase>(LibrarianServiceKey),
-            sp.GetRequiredService<FlywheelRedisOptions>(), sp.GetService<FlywheelOptions>()));
+            sp.GetRequiredService<RedisStoreReader>(), sp.GetRequiredService<FlywheelRedisOptions>(), sp.GetService<FlywheelOptions>()));
         builder.Services.AddHostedService<RedisLiveActivityRecorder>();
         builder.Services.AddSingleton<IJobChangeFeed>(sp => sp.GetRequiredService<RedisJobStore>());
         builder.Services.AddSingleton<IJobStore>(sp => sp.GetRequiredService<RedisJobStore>());

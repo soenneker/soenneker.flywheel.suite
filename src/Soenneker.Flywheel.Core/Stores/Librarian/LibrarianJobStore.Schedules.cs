@@ -125,7 +125,8 @@ public abstract partial class LibrarianJobStore
     }
 
     public Task<long> GetRecurringCount(CancellationToken cancellationToken = default) =>
-        ReadSnapshot(cancellationToken, async _ => (long)await _schedules.CountAll());
+        Mutate(cancellationToken, async _ => (long)await _schedules.CountAll(), lane: _readers,
+            probe: SupportsDocumentSnapshots ? token => ProbeCount(_schedules.Name, null, null, null, token) : null);
 
     public Task<IReadOnlyList<RecurringJobView>> ListRecurring(int count = 50, CancellationToken cancellationToken = default)
     {
@@ -152,21 +153,43 @@ public abstract partial class LibrarianJobStore
 
     private const string RetiredExporter = "Flywheel.LogArchive.Export";
 
+    protected virtual ValueTask<(bool Recovery, bool Schedules, bool Prune)?> ReadMaintenanceSnapshot(long now,
+        long completedThrough, long historyThrough, long liveThrough, long nodesThrough,
+        string instanceOffsetId, string retentionOffsetId, string retiredScheduleId, CancellationToken token) => new(result: null);
+
+    private async ValueTask<(bool Complete, (long, bool, bool, bool) Result)> ProbeMaintenance(CancellationToken token)
+    {
+        if (await IsMaintenanceEmpty(token)) return (true, default);
+        long now = await _clock(token);
+        var work = await ReadMaintenanceSnapshot(now, CompletedThrough(now), HistoryThrough(now), LiveThrough(now), NodesThrough(now),
+            _stringIds.Get("instanceRepairOffset"), _stringIds.Get("retentionOffset"), _stringIds.Get(RetiredExporter), token);
+        return work is { } due ? (true, (now, due.Recovery, due.Schedules, due.Prune)) : default;
+    }
+
+    private long CompletedThrough(long now) => _retainCompletedJobs ? now - (long)HistoryRetention.TotalMilliseconds : long.MaxValue;
+    private long HistoryThrough(long now) => now / 300000 * 300000 - (long)HistoryRetention.TotalMilliseconds - 1;
+    private static long LiveThrough(long now) => now / 1000 * 1000 - 60001;
+    private static long NodesThrough(long now) => now - (long)InstanceGracePeriod.TotalMilliseconds;
+
+    protected virtual ValueTask<bool> IsMaintenanceEmpty(CancellationToken token) => new(false);
+
+    protected virtual bool SupportsMaintenanceSnapshot => false;
+
     public async Task Maintain(int batchSize, CancellationToken cancellationToken = default)
     {
         if (batchSize is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(batchSize));
         // An idle host only needs a hint for these phases. Each nonempty phase checks eligibility again
         // in its own fenced transaction. Work arriving after a probe is picked up by the next pass.
-        var (cutoff, recovery, schedules) = await ReadSnapshot(cancellationToken, async now =>
+        var (cutoff, recovery, schedules, prune) = await Mutate(cancellationToken, async now =>
         {
             var leases = _running.CountRange("value.leaseUntil", minimum: long.MinValue, maximum: now, validateRange: false).AsTask();
             var due = _schedules.CountRange("value.dueAt", minimum: long.MinValue, maximum: now, validateRange: false).AsTask();
             await Task.WhenAll(leases, due);
-            return (now, await leases != 0, await due != 0);
-        }, pointReadsOnly: true);
+            return (now, await leases != 0, await due != 0, true);
+        }, pointReadsOnly: true, lane: _readers, probe: SupportsMaintenanceSnapshot ? ProbeMaintenance : null);
         if (recovery) await Drain(RecoverExpired);
         if (schedules) await Drain(ScheduleDue);
-        await Drain(PruneHistory);
+        if (prune || recovery || schedules) await Drain(PruneHistory);
 
         async Task Drain(Func<int, long, CancellationToken, Task<int>> process)
         {
@@ -238,8 +261,8 @@ public abstract partial class LibrarianJobStore
             var checksRead = _instanceChecks.Range("value", minimum: long.MinValue, maximum: now, take: batchSize).AsTask();
             var instancesRead = _jobs.Range("value.targetNodeId", minimum: "", skip: instanceRepairOffset, take: batchSize).AsTask();
             var jobsRead = _jobs.Range("completedAt", minimum: long.MinValue,
-                maximum: _retainCompletedJobs ? now - (long)HistoryRetention.TotalMilliseconds : long.MaxValue, skip: retentionOffset, take: batchSize).AsTask();
-            var historyRead = _history.Range("key", maximum: now / 300000 * 300000 - (long)HistoryRetention.TotalMilliseconds - 1, take: batchSize).AsTask();
+                maximum: CompletedThrough(now), skip: retentionOffset, take: batchSize).AsTask();
+            var historyRead = _history.Range("key", maximum: HistoryThrough(now), take: batchSize).AsTask();
             var logsRead = _logs.Range("value.expiresAt", minimum: long.MinValue, maximum: now, take: batchSize).AsTask();
             var retiredRead = _schedules.Get(RetiredExporter).AsTask();
             var dispatchRead = _dispatch.Range("value.name", minimum: RetiredExporter, maximum: RetiredExporter, take: batchSize).AsTask();
@@ -260,7 +283,8 @@ public abstract partial class LibrarianJobStore
                     await _instanceChecks.Set(job.Id, Math.Max(now, job.CreatedAt + (long)InstanceGracePeriod.TotalMilliseconds));
             }
             long nextInstanceOffset = instanceJobs.Count < batchSize ? 0 : (long)instanceRepairOffset + instanceJobs.Count;
-            if (nextInstanceOffset != offsets[0]) await _metadata.Set("instanceRepairOffset", nextInstanceOffset);
+            if (nextInstanceOffset == 0) await _metadata.Remove("instanceRepairOffset");
+            else if (nextInstanceOffset != offsets[0]) await _metadata.Set("instanceRepairOffset", nextInstanceOffset);
             // Retire persisted schedules and queued executions from the removed archive exporter.
             if (await retiredRead is { Job.IsSystem: true })
                 await _schedules.Remove(RetiredExporter);
@@ -296,7 +320,8 @@ public abstract partial class LibrarianJobStore
             // Move past protected workflow members so they cannot starve unrelated history cleanup.
             long nextRetentionOffset = candidateCount < batchSize ? 0 :
                 (long)retentionOffset + Math.Max(0, candidateCount - expiredJobs.Count);
-            if (nextRetentionOffset != offsets[1]) await _metadata.Set("retentionOffset", nextRetentionOffset);
+            if (nextRetentionOffset == 0) await _metadata.Remove("retentionOffset");
+            else if (nextRetentionOffset != offsets[1]) await _metadata.Set("retentionOffset", nextRetentionOffset);
             foreach (JobRecord job in expiredJobs) await RemoveExpiredJob(job, now);
             foreach (var bucket in expiredHistory) await _history.Remove(bucket.Key).NoSync();
             foreach (var rate in await ratesRead) await _rates.Remove(rate.Key).NoSync();

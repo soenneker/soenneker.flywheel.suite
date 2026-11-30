@@ -54,21 +54,28 @@ public abstract partial class LibrarianJobStore
         await _live.Set(second + shard, Increment((await _live.Get(second + shard)) ?? new JobHistoryPoint(second, 0, 0, 0, 0), state)).NoSync();
     }
 
-    private async Task PruneLive(long now, int take = 128)
+    private async Task PruneLive(long now, int take = 128, bool live = true, bool samples = true)
     {
-        long first = now / 1000 * 1000 - 60000;
-        foreach (var entry in await _live.Range("key", maximum: first - 1, take: take)) await _live.Remove(entry.Key).NoSync();
-        foreach (var entry in await _samples.Range("key", maximum: first - 1, take: take)) await _samples.Remove(entry.Key).NoSync();
+        long through = LiveThrough(now);
+        if (live)
+        {
+            foreach (var entry in await _live.Range("key", maximum: through, take: take)) await _live.Remove(entry.Key).NoSync();
+        }
+        if (samples)
+        {
+            foreach (var entry in await _samples.Range("key", maximum: through, take: take)) await _samples.Remove(entry.Key).NoSync();
+        }
     }
 
     public Task<bool> SampleLiveActivity(CancellationToken cancellationToken)
     {
         return Mutate(cancellationToken, async now =>
         {
-            await PruneLive(now);
-            long running = await _jobs.Count("state", JobState.Running.Value);
-            long pending = await _jobs.Count("state", JobState.Scheduled.Value);
-            long queued = await _jobs.CountRange("scheduledOrder", minimum: "", maximum: ScheduledUpperBound(now));
+            var snapshot = Session.Activity;
+            await PruneLive(now, live: snapshot?.PruneLive ?? true, samples: snapshot?.PruneSamples ?? true);
+            long running = snapshot?.Running ?? await _jobs.Count("state", JobState.Running.Value);
+            long pending = snapshot?.Pending ?? await _jobs.Count("state", JobState.Scheduled.Value);
+            long queued = snapshot?.Queued ?? await _jobs.CountRange("scheduledOrder", minimum: "", maximum: ScheduledUpperBound(now));
             long scheduled = pending - queued;
             await _samples.Set(now / 1000 * 1000, new Sample(scheduled, running, queued)).NoSync();
             bool active = scheduled + running + queued != 0;

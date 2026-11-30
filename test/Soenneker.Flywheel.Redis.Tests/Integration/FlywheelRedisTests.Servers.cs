@@ -11,6 +11,22 @@ namespace Soenneker.Flywheel.Redis.Tests;
 public sealed partial class FlywheelRedisTests
 {
     [Test]
+    public ValueTask ServerListGroupsActiveJobsAndPayloadsByOwner(CancellationToken ct) => new(WithStore(async store =>
+    {
+        foreach (string owner in new[] { "a", "b", "empty" }) await store.Heartbeat(owner, 1, TimeSpan.FromMinutes(2), ct);
+        foreach (string owner in new[] { "a", "b", "unlisted" })
+        {
+            string payload = "\"" + owner + "\"";
+            string id = await store.Enqueue(Request() with { Payload = payload }, ct);
+            Check((await store.Claim(owner, TimeSpan.FromMinutes(2), ct))?.Job.Id == id, "Claim failed.");
+        }
+        var servers = (await store.ListServers(cancellationToken: ct)).ToDictionary(server => server.Id);
+        Check(servers.Count == 3 && servers["empty"].RunningJobs.Count == 0, "Idle server or unlisted owner was misreported.");
+        foreach (string owner in new[] { "a", "b" })
+            Check(servers[owner].RunningJobs.Single().Payload == "\"" + owner + "\"", "The job or payload was assigned to the wrong owner.");
+    }));
+
+    [Test]
     public ValueTask ServerHeartbeatsReportWorkerCapacity(CancellationToken cancellationToken) => new ValueTask(WithStore(async store =>
     {
         await store.Heartbeat("server-one", 12, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);

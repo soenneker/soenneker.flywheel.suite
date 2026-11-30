@@ -45,6 +45,26 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask EmptyClaimChecksStorageFormatAndObservesPeerEnqueues(CancellationToken ct) => new ValueTask(WithStore(async (store, db, ns) =>
+    {
+        await using var database = OpenLibrarian(db, ns);
+        var control = await database.GetContainer("flywheel.control", ct);
+        await control.AddItem("format", "99", ct);
+        try
+        {
+            await store.Claim("idle", TimeSpan.FromMinutes(1), ct);
+            throw new Exception("An empty queue hid an unsupported storage format.");
+        }
+        catch (System.IO.InvalidDataException ex) when (ex.Message.Contains("format", StringComparison.Ordinal)) { }
+
+        await control.UpdateItemStrict("format", "5", ct);
+        Check(await store.Claim("idle", TimeSpan.FromMinutes(1), ct) is null, "Expected an empty queue.");
+        await using var peer = new RedisJobStore(_ => Task.FromResult(db), ns);
+        string id = await peer.Enqueue(Request(), ct);
+        Check((await store.Claim("idle", TimeSpan.FromMinutes(1), ct))?.Job.Id == id, "The empty observation hid a later enqueue.");
+    }));
+
+    [Test]
     public ValueTask MissingDispatchMetadataFailsInsteadOfSilentlySkippingWork(CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
     {
         await store.Enqueue(Request(), cancellationToken: cancellationToken);
