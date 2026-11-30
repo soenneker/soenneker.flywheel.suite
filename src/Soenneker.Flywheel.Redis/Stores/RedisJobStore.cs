@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Soenneker.Flywheel.Communication.Responses;
 using Soenneker.Flywheel.Core.Stores.Librarian;
 using Soenneker.Librarian.Redis;
 using Soenneker.Librarian.Abstractions;
@@ -13,8 +14,8 @@ public sealed class RedisJobStore : LibrarianJobStore
 {
     private readonly RedisStoreReader? _reader;
 
-    protected override ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head)?> ReadClaimSnapshot(string[] controlIds, CancellationToken token) =>
-        _reader is null ? base.ReadClaimSnapshot(controlIds, token) : _reader.Read(controlIds, token);
+    protected override ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> ReadTimedClaimSnapshot(string[] controlIds, CancellationToken token) =>
+        _reader is null ? base.ReadTimedClaimSnapshot(controlIds, token) : _reader.Read(controlIds, token);
 
     protected override ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
         string? sampleId, string? idleId, string[] controls, CancellationToken token) =>
@@ -23,23 +24,36 @@ public sealed class RedisJobStore : LibrarianJobStore
     protected override ValueTask<long?> ReadCount(string container, string? path, object? minimum, object? maximum, CancellationToken token) =>
         _reader!.Count(container, path, minimum, maximum, token);
 
+    protected override bool UsesAtomicCounters => _reader is not null;
+
+    protected override ValueTask<bool> ExecuteCounterBatch(LibrarianBatch batch, IReadOnlyList<(long Timestamp, int State)> increments,
+        CancellationToken token) => _reader!.CommitCounters(batch, increments, HistoryRetention, token);
+
+    protected override ValueTask<bool> ReadAtomicCounters(bool live, long first, long last, Dictionary<long, JobHistoryPoint> points,
+        CancellationToken token) => _reader!.ReadCounters(live, first, last, points, token);
+
     protected override bool SupportsDocumentSnapshots => _reader is not null;
     protected override ValueTask<bool> ExecuteBatch(LibrarianBatch batch, CancellationToken token) =>
         _reader is null ? base.ExecuteBatch(batch, token) : _reader.Commit(batch, token);
     protected override ValueTask<string?> ReadControl(ILibrarianContainer control, string id, CancellationToken token) =>
-        _reader is not null && RedisStoreReader.PackedControl ? _reader.Control(id, token) : base.ReadControl(control, id, token);
+        _reader is not null ? _reader.Control(id, token) : base.ReadControl(control, id, token);
     protected override ValueTask<string?[]> ReadControls(ILibrarianContainer control, string[] ids, CancellationToken token) =>
-        _reader is not null && RedisStoreReader.PackedControl ? _reader.Controls(ids, token) : base.ReadControls(control, ids, token);
+        _reader is not null ? _reader.Controls(ids, token) : base.ReadControls(control, ids, token);
     protected override ValueTask<string?[]?> ReadChangedFeed(ILibrarianContainer control, string[] keys, string? tip,
         bool previouslyChanged, CancellationToken token) =>
         previouslyChanged && _reader is not null ? _reader.ChangedFeed(keys, tip, token)
             : base.ReadChangedFeed(control, keys, tip, previouslyChanged, token);
     protected override ValueTask<(bool Complete, (long Running, long Failed, long Succeeded, long Recurring) Result)> ProbeDashboardCounts(CancellationToken token) =>
         _reader!.DashboardCounts(token);
+    protected override bool SupportsIndexedRowGuards => _reader is not null;
+
     protected override void ObserveClaimHeadDepth(int depth) => _reader?.SetHeadDepth(depth);
     protected override void ObserveScheduledDocument(string documentId) => _reader?.RememberScheduled(documentId);
     protected override ValueTask<string?[]> ReadDocuments(string[] containers, string[] ids, CancellationToken token) =>
         _reader!.Documents(containers, ids, token);
+
+    protected override ValueTask<(string?[] Values, long? Timestamp)> ReadTimedDocuments(string[] containers, string[] ids, CancellationToken token) =>
+        _reader!.TimedDocuments(containers, ids, token);
 
     protected override ValueTask<bool> IsMaintenanceEmpty(CancellationToken token) => _reader!.IsMaintenanceEmpty(token);
 

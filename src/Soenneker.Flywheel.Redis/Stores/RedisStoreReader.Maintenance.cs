@@ -100,7 +100,7 @@ internal sealed partial class RedisStoreReader
     private RedisKey[] MaintenanceKeys(string instanceOffsetId, string retentionOffsetId, string retiredScheduleId)
     {
         var keys = new RedisKey[4 + MaintenanceRanges.Length * 3];
-        keys[0] = ControlKey("format");
+        keys[0] = PackedKey;
         keys[1] = _prefix + "flywheel.metadata:document:" + instanceOffsetId.ToUpperInvariant();
         keys[2] = _prefix + "flywheel.metadata:document:" + retentionOffsetId.ToUpperInvariant();
         keys[3] = _prefix + "flywheel.schedules:document:" + retiredScheduleId.ToUpperInvariant();

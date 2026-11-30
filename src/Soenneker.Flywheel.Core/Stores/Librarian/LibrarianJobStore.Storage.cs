@@ -26,6 +26,9 @@ public abstract partial class LibrarianJobStore
     private const string Control = "flywheel.control";
 
     protected virtual ValueTask<bool> ExecuteBatch(LibrarianBatch batch, CancellationToken token) => _database.Execute(batch, token);
+    protected virtual ValueTask<bool> ExecuteCounterBatch(LibrarianBatch batch, IReadOnlyList<(long Timestamp, int State)> increments, CancellationToken token) =>
+        throw new NotSupportedException();
+
     protected virtual ValueTask<string?> ReadControl(ILibrarianContainer control, string id, CancellationToken token) => control.GetItem(id, token);
     protected virtual ValueTask<string?[]> ReadControls(ILibrarianContainer control, string[] ids, CancellationToken token) => control.GetItems(ids, token);
 
@@ -35,6 +38,13 @@ public abstract partial class LibrarianJobStore
     /// A zero count completes the claim. A null snapshot uses the standard Librarian reads.</summary>
     protected virtual ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head)?> ReadClaimSnapshot(string[] controlIds, CancellationToken token) =>
         ValueTask.FromResult<(int, bool?, string?[], string[]?)?>(null);
+
+    protected virtual async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> ReadTimedClaimSnapshot(
+        string[] controlIds, CancellationToken token)
+    {
+        var snapshot = await ReadClaimSnapshot(controlIds, token).NoSync();
+        return snapshot is { } s ? (s.Pending, s.Ordered, s.Revisions, s.Head, null) : null;
+    }
 
     protected virtual ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
         string? sampleId, string? idleId, string[] controls, CancellationToken token) => new(result: null);
@@ -96,7 +106,7 @@ public abstract partial class LibrarianJobStore
             var snapshot = await probe(ct).NoSync();
             if (snapshot.Complete) return (true, snapshot.Result);
         }
-        var claim = emptyClaimResult is not null ? await ReadClaimSnapshot(_claimControlIds, ct).NoSync() : null;
+        var claim = emptyClaimResult is not null ? await ReadTimedClaimSnapshot(_claimControlIds, ct).NoSync() : null;
         Session.ClaimPending = claim?.Pending;
         Session.ClaimOrdered = claim?.Ordered;
         Session.ClaimHead = claim?.Head;
@@ -111,7 +121,7 @@ public abstract partial class LibrarianJobStore
             string?[]? controlValues = claim?.Revisions;
             Session.FeedKey = null;
             Session.FeedValue = null;
-            long? sampledAt = null;
+            long? sampledAt = claim?.Timestamp;
             if (SupportsDocumentSnapshots && controlIds == _sampleControlIds)
             {
                 long timestamp = await _clock(ct).NoSync();
@@ -133,8 +143,8 @@ public abstract partial class LibrarianJobStore
             {
                 string[] controls = pointReadsOnly ? FormatId : controlIds ?? _controlIds;
                 Session.FeedKey = publishChanges && jobTables != NodeTable ? FeedKeys[Shard(jobId)] : null;
-                if (jobTables == FinishTables || jobTables == TerminalFinishTables || jobTables == InsertTables) sampledAt = await _clock(ct).NoSync();
-                controlValues = await ReadJobDocuments(controls, jobTables, jobId, sampledAt, Session.FeedKey, ct).NoSync();
+                bool readTime = jobTables == FinishTables || jobTables == TerminalFinishTables || jobTables == InsertTables;
+                (controlValues, sampledAt) = await ReadJobDocuments(controls, jobTables, jobId, readTime, Session.FeedKey, ct).NoSync();
             }
             else if (!pointReadsOnly && controlValues is null)
                 controlValues = await ReadControls(control, controlIds ?? _controlIds, ct).NoSync();
@@ -168,6 +178,13 @@ public abstract partial class LibrarianJobStore
                 table.AddWrites(writes);
                 table.AddConditions(conditions, Control, pointReadsOnly ? null : controlValues, controlIds is null ? i + 2 : Array.IndexOf(controlIds, table.Name));
             }
+            if (SupportsIndexedRowGuards && claim?.Head is not null && writeCount != 0)
+            {
+                // The scan revisions still protect queue ordering. The observed rows also
+                // let Redis verify their index deltas directly in the commit script.
+                _jobs.AddScannedWriteConditions(conditions);
+                _dispatch.AddScannedWriteConditions(conditions);
+            }
             conditions.Add(new LibrarianCondition(Control, "format", format));
             if (_idle.Touched) conditions.Add(new LibrarianCondition(Control, "revision", Session.LifecycleRevision));
             if (inconsistent is not null)
@@ -182,6 +199,11 @@ public abstract partial class LibrarianJobStore
                 string next = Guid.NewGuid().ToString("N");
                 foreach (ILibrarianTable table in tables)
                     if (table.WriteCount != 0) writes.Add(new LibrarianWrite(Control, table.Name, next));
+                if (Session.CounterIncrements is { Count: > 0 })
+                {
+                    if (_history.WriteCount == 0) writes.Add(new LibrarianWrite(Control, _history.Name, next));
+                    if (_live.WriteCount == 0) writes.Add(new LibrarianWrite(Control, _live.Name, next));
+                }
                 // Renewals update authoritative ownership without serializing on the shared notification feed.
                 // They cannot make queued work eligible; dashboards read current lease details on demand.
                 JobChange[] changes = publishChanges ? Changes() : [];
@@ -200,12 +222,16 @@ public abstract partial class LibrarianJobStore
                     writes.Add(new LibrarianWrite(Control, "revision", next));
             }
             // Even read-only results validate the revision: multiple reads are one optimistic snapshot.
-            if (await ExecuteBatch(new LibrarianBatch(writes, conditions), ct).NoSync())
+            var batch = new LibrarianBatch(writes, conditions);
+            var commit = Session.CounterIncrements is { Count: > 0 } increments
+                ? ExecuteCounterBatch(batch, increments, ct) : ExecuteBatch(batch, ct);
+            if (await commit.NoSync())
                 return (true, result);
             return (false, default!);
         }
         finally
         {
+            Session.CounterIncrements?.Clear();
             Session.FeedKey = null;
             Session.FeedValue = null;
             Session.Activity = null;

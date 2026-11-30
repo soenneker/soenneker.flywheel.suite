@@ -6,11 +6,7 @@ public sealed class FlywheelRedisOptions
     /// <summary>Returns the physical Redis prefix for the storage layout used by this build.</summary>
     public static string StoragePrefix(string keyPrefix)
     {
-#if LIBRARIAN_REDIS_HASH_BATCHES
-        return keyPrefix + ".v6";
-#else
-        return keyPrefix;
-#endif
+        return keyPrefix + ".v8";
     }
     /// <summary>Redis connection string used by the storage provider.</summary>
     public string ConnectionString { get; set; } = "localhost:6379";

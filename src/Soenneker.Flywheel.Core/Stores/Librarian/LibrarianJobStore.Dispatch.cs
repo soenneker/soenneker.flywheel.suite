@@ -12,26 +12,37 @@ public abstract partial class LibrarianJobStore
     {
         string id = _stringIds.Get(jobId);
         int shard = Shard(jobId);
-        string history = _history.Id(now / 300000 * 300000 + shard);
-        string live = _live.Id(now / 1000 * 1000 + shard);
         string feed = FeedKeys[shard];
         string? policyId = method is null ? null : _stringIds.Get(method);
-        string?[] rows = await ReadDocuments(
-            policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control]
-                : [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control, _policies.Name],
-            policyId is null ? [id, id, id, history, live, feed] : [id, id, id, history, live, feed, policyId], ct);
+        string?[] rows;
+        if (UsesAtomicCounters)
+        {
+            rows = await ReadDocuments(policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, Control]
+                    : [_jobs.Name, _running.Name, _payloads.Name, Control, _policies.Name],
+                policyId is null ? [id, id, id, feed] : [id, id, id, feed, policyId], ct);
+        }
+        else
+        {
+            string history = _history.Id(now / 300000 * 300000 + shard);
+            string live = _live.Id(now / 1000 * 1000 + shard);
+            rows = await ReadDocuments(policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control]
+                    : [_jobs.Name, _running.Name, _payloads.Name, _history.Name, _live.Name, Control, _policies.Name],
+                policyId is null ? [id, id, id, history, live, feed] : [id, id, id, history, live, feed, policyId], ct);
+            _history.SeedRead(history, rows[3]);
+            _live.SeedRead(live, rows[4]);
+        }
         _jobs.SeedRead(id, rows[0]);
         _running.SeedRead(id, rows[1]);
         _payloads.SeedRead(id, rows[2]);
-        _history.SeedRead(history, rows[3]);
-        _live.SeedRead(live, rows[4]);
         Session.FeedKey = feed;
-        Session.FeedValue = rows[5];
-        if (policyId is not null) _policies.SeedRead(policyId, rows[6]);
+        Session.FeedValue = rows[policyId is null ? ^1 : ^2];
+        if (policyId is not null) _policies.SeedRead(policyId, rows[^1]);
     }
 
     protected virtual ValueTask<(bool Method, bool Partition)?> ReadConcurrencyLimits(string method, int? methodLimit,
         string? partition, int? partitionLimit, long now, CancellationToken token) => new(result: null);
+
+    protected virtual bool SupportsIndexedRowGuards => false;
 
     protected virtual void ObserveClaimHeadDepth(int depth) { }
     protected virtual void ObserveScheduledDocument(string documentId) { }
@@ -115,7 +126,11 @@ public abstract partial class LibrarianJobStore
                     needsPartitionCheck = true;
                     break;
                 }
-                if (documents is not null) ObserveClaimHeadDepth(i + 1);
+                if (documents is not null)
+                {
+                    ObserveClaimHeadDepth(i + 1);
+                    if (SupportsIndexedRowGuards) _dispatch.SeedRead(_dispatch.Id(entry.Key), documents[i]);
+                }
                 yield return candidate;
             }
             if (headCount == 0 || (!needsPartitionCheck && headCount == pending)) yield break;

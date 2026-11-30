@@ -30,9 +30,9 @@ public abstract partial class LibrarianJobStore
         return (int)(hash & 15);
     }
 
-    private static Dictionary<long, JobHistoryPoint> CombineHistory(IReadOnlyList<LibrarianEntry<long, JobHistoryPoint>> entries)
+    private static Dictionary<long, JobHistoryPoint> CombineHistory(IReadOnlyList<LibrarianEntry<long, JobHistoryPoint>> entries, Dictionary<long, JobHistoryPoint>? result = null)
     {
-        var result = new Dictionary<long, JobHistoryPoint>();
+        result ??= new Dictionary<long, JobHistoryPoint>();
         foreach (var entry in entries)
         {
             JobHistoryPoint point = entry.Value;
@@ -45,8 +45,31 @@ public abstract partial class LibrarianJobStore
         return result;
     }
 
+    protected virtual bool UsesAtomicCounters => false;
+
+    protected virtual ValueTask<bool> ReadAtomicCounters(bool live, long first, long last, Dictionary<long, JobHistoryPoint> points, CancellationToken token) =>
+        new(true);
+
+    private async ValueTask<Dictionary<long, JobHistoryPoint>> ReadHistoryBuckets(bool live, long first, long last, long now)
+    {
+        var table = live ? _live : _history;
+        if (!UsesAtomicCounters)
+            return CombineHistory(await table.Range("key", first, last + 15));
+        var points = new Dictionary<long, JobHistoryPoint>();
+        table.TrackScan();
+        long oldest = live ? first : (HistoryThrough(now) / 300000 + 1) * 300000;
+        bool hasDocuments = await ReadAtomicCounters(live, Math.Max(first, oldest), last, points, Session.Token);
+        if (hasDocuments) CombineHistory(await table.Range("key", first, last + 15), points);
+        return points;
+    }
+
     private async Task RecordTransition(JobState state, long now, string id)
     {
+        if (UsesAtomicCounters)
+        {
+            (Session.CounterIncrements ??= []).Add((now, state.Value));
+            return;
+        }
         int shard = Shard(id);
         long bucket = now / 300000 * 300000;
         await _history.Set(bucket + shard, Increment((await _history.Get(bucket + shard)) ?? new JobHistoryPoint(bucket, 0, 0, 0, 0), state)).NoSync();
@@ -90,7 +113,7 @@ public abstract partial class LibrarianJobStore
         {
             var result = new List<JobHistoryPoint>(61);
             long last = now / 1000 * 1000;
-            var points = CombineHistory(await _live.Range("key", last - 60000, last + 15));
+            var points = await ReadHistoryBuckets(true, last - 60000, last, now);
             var samples = (await _samples.Range("key", last - 60000, last)).ToDictionary(p => p.Key, p => p.Value);
             IdleSample? idle = await _idle.Get("latest");
             for (long stamp = last - 60000; stamp <= last; stamp += 1000)
@@ -119,7 +142,7 @@ public abstract partial class LibrarianJobStore
             long start = startAt ?? end - (long)Math.Min(HistoryRetention.TotalMilliseconds, TimeSpan.FromDays(1).TotalMilliseconds);
             if (start >= end || end > now + 300000 || start < end - HistoryRetention.TotalMilliseconds)
                 throw new ArgumentOutOfRangeException(nameof(startAt));
-            var points = CombineHistory(await _history.Range("key", start / 300000 * 300000, (end - 1) / 300000 * 300000 + 15));
+            var points = await ReadHistoryBuckets(false, start / 300000 * 300000, (end - 1) / 300000 * 300000, now);
             var result = new List<JobHistoryPoint>(checked((int)((end - 1) / 300000 - start / 300000 + 1)));
             for (long stamp = start / 300000 * 300000; stamp <= (end - 1) / 300000 * 300000; stamp += 300000)
                 result.Add(points.GetValueOrDefault(stamp) ?? new JobHistoryPoint(stamp, 0, 0, 0, 0));

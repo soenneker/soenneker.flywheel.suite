@@ -20,7 +20,4 @@
     <ItemGroup>
         <ProjectReference Include="../../src/Soenneker.Flywheel.Generators/Soenneker.Flywheel.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
     </ItemGroup>
-  <PropertyGroup Condition="'$(UseLocalLibrarianProjects)' == 'true' or '$(LibrarianRedisHashBatches)' == 'true'">
-    <DefineConstants>$(DefineConstants);LIBRARIAN_REDIS_HASH_BATCHES</DefineConstants>
-  </PropertyGroup>
 </Project>
