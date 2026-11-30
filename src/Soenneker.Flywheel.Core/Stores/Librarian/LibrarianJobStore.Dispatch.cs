@@ -7,11 +7,20 @@ public abstract partial class LibrarianJobStore
 
     private async Task<int> RunningCount(string name, long now) => UseServerQueries
         ? await _running.Count(entry => entry.Value.Name == name && entry.Value.LeaseUntil > now)
-        : (await _running.Find("name", name)).Count(entry => entry.LeaseUntil > now);
+        : await CountActiveEntries("value.name", name, now);
 
     private async Task<int> PartitionRunningCount(string partitionId, long now) => UseServerQueries
         ? await _running.Count(entry => entry.Value.PartitionId == partitionId && entry.Value.LeaseUntil > now)
-        : (await _running.Find("partitionId", partitionId)).Count(entry => entry.LeaseUntil > now);
+        : await CountActiveEntries("value.partitionId", partitionId, now);
+
+    private async Task<int> CountActiveEntries(string field, string value, long now)
+    {
+        var entries = await _running.FindEntries(field, value);
+        int count = 0;
+        for (int i = 0; i < entries.Count; i++)
+            if (entries[i].Value.LeaseUntil > now) count++;
+        return count;
+    }
 
     private async IAsyncEnumerable<DispatchCandidate> Candidates(long now, string? version, string owner,
         IReadOnlySet<string>? jobNames, HashSet<string> blocked, HashSet<string> blockedPartitions, int pending)
@@ -46,16 +55,21 @@ public abstract partial class LibrarianJobStore
         if (UseServerQueries)
         {
             var head = await _dispatch.Range("value.order", minimum: "", take: 16);
+            bool needsPartitionCheck = false;
             foreach (var entry in head)
             {
                 var candidate = entry.Value;
                 if (candidate.DueAt > now || candidate.ApplicationVersion is not null && candidate.ApplicationVersion != version ||
                     candidate.TargetNodeId is not null && candidate.TargetNodeId != owner || jobNames is not null && !jobNames.Contains(candidate.Name) ||
                     blocked.Contains(candidate.Name)) continue;
-                if (candidate.PartitionId is not null) break;
+                if (candidate.PartitionId is not null)
+                {
+                    needsPartitionCheck = true;
+                    break;
+                }
                 yield return candidate;
             }
-            if (head.Count == 0) yield break;
+            if (head.Count == 0 || (!needsPartitionCheck && head.Count == pending)) yield break;
         }
 
         if (!UseServerQueries)
@@ -64,7 +78,7 @@ public abstract partial class LibrarianJobStore
             {
                 DispatchCandidate? first = null, selected = null;
                 long bestTurn = long.MaxValue;
-                var partitions = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string>? partitions = null;
                 int offset = 0;
                 bool groupComplete = false;
                 while (!groupComplete)
@@ -83,7 +97,9 @@ public abstract partial class LibrarianJobStore
                             blocked.Contains(candidate.Name) || candidate.PartitionId is { } p && blockedPartitions.Contains(p)) continue;
                         first ??= candidate;
                         if (first.PartitionId is null) { selected = first; groupComplete = true; break; }
-                        if (candidate.Name != first.Name || candidate.PartitionId is not { } partition || !partitions.Add(partition)) continue;
+                        if (candidate.Name != first.Name || candidate.PartitionId is not { } partition) continue;
+                        partitions ??= new HashSet<string>(StringComparer.Ordinal);
+                        if (!partitions.Add(partition)) continue;
                         long turn = await _partitionTurns.Get(partition);
                         if (turn < bestTurn) { selected = candidate; bestTurn = turn; }
                         if (turn == 0) { groupComplete = true; break; }
@@ -102,7 +118,7 @@ public abstract partial class LibrarianJobStore
         {
             // Null fields are omitted by the storage serializer. Negating the string-presence range includes
             // both missing and explicit-null values; scalar equality to null only matches explicit nulls.
-            var query = _dispatch.Query().Where(entry => entry.Value.DueAt <= now &&
+            var query = (await _dispatch.Query()).Where(entry => entry.Value.DueAt <= now &&
                 (!entry.Value.ApplicationVersion!.StartsWith("", StringComparison.Ordinal) || entry.Value.ApplicationVersion == version) &&
                 (!entry.Value.TargetNodeId!.StartsWith("", StringComparison.Ordinal) || entry.Value.TargetNodeId == owner));
             if (names is not null) query = query.Where(entry => names.Contains(entry.Value.Name));
@@ -131,7 +147,7 @@ public abstract partial class LibrarianJobStore
                 while (true)
                 {
                     string[] excluded = visited.ToArray();
-                    var partition = await _partitionTurns.First(_partitionTurns.Query()
+                    var partition = await _partitionTurns.First((await _partitionTurns.Query())
                         .Where(entry => entry.Key.StartsWith(prefix, StringComparison.Ordinal) && entry.Value <= selectedTurn && !excluded.Contains(entry.Key))
                         .OrderBy(entry => entry.Value));
                     if (partition is null) break;

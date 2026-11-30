@@ -59,6 +59,9 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
         _ownsDatabase = ownsDatabase;
         _operationTimeout = operationTimeout ?? TimeSpan.FromSeconds(5);
         if (_operationTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(operationTimeout));
+        LibrarianSession state = _normal.State;
+        _claimControlIds = ["format", "revision", state.Dispatch.Name, state.Jobs.Name, state.Running.Name, state.PartitionTurns.Name];
+        _sampleControlIds = ["format", "revision", state.Live.Name, state.Samples.Name, state.Jobs.Name];
         _controlIds = ["format", "revision", .. _normal.State.Tables.Select(table => table.Name)];
     }
 
@@ -155,7 +158,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 await _dedupe.Set(key, job.Id).NoSync();
             }
             return await Insert(job, (long)request.Delay.TotalMilliseconds, now);
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<string> EnqueueForCurrentInstance(EnqueueRequest request, string applicationVersion, string instanceId,
@@ -171,7 +174,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             if ((await _versions.GetEntry(key)) is { Value: var existing }) return existing;
             await _versions.Set(key, job.Id).NoSync();
             return await Insert(job, (long)request.Delay.TotalMilliseconds, now);
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task ConfigureMethod(string name, MethodPolicy policy, CancellationToken cancellationToken = default)
@@ -187,7 +190,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 await _rates.Remove(name).NoSync();
             }
             return true;
-        });
+        }, pointReadsOnly: true);
     }
 
     public Task<JobLease?> Claim(string owner, TimeSpan duration, CancellationToken cancellationToken = default) =>
@@ -243,7 +246,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 Rate usage = default;
                 if (configured is not null)
                 {
-                    usage = await _rates.Get(candidate.Name);
+                    if (configured.RateLimit is not null) usage = await _rates.Get(candidate.Name);
                     if ((configured.MaxConcurrency is { } max && await RunningCount(candidate.Name, now) >= max) ||
                         (configured.RateLimit is { } limit && usage.Until > now && usage.Count >= limit))
                     {
@@ -282,7 +285,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 return new JobLease(await WithPayload(claimed), claimed.Token!, claimed.Version);
             }
             return null;
-        });
+        }, controlIds: _claimControlIds);
     }
 
     private async ValueTask<JobRecord?> Owned(JobLease lease, long now) =>

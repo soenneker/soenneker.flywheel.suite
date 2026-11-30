@@ -23,6 +23,6 @@
         <None Include="../../icon.png" Pack="true" PackagePath="/" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2800" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2801" />
     </ItemGroup>
 </Project>

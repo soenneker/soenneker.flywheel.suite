@@ -11,8 +11,10 @@ namespace Soenneker.Flywheel.Core.Stores.Librarian;
 public abstract partial class LibrarianJobStore
 {
     private readonly ILibrarianDatabase _database;
-    private ILibrarianTable[] _tables => Session.Tables;
+    private readonly LibrarianStringIds _stringIds = new();
     private readonly string[] _controlIds;
+    private readonly string[] _claimControlIds;
+    private readonly string[] _sampleControlIds;
     private readonly Func<CancellationToken, ValueTask<long>> _clock;
     private readonly bool _ownsDatabase;
     private readonly TimeSpan _operationTimeout;
@@ -28,7 +30,7 @@ public abstract partial class LibrarianJobStore
         Mutate(token, action, lane: _readers, pointReadsOnly: pointReadsOnly, operation: operation);
 
     private async Task<T> Mutate<T>(CancellationToken cancellationToken, Func<long, Task<T>> action, bool publishChanges = true, StoreLane? lane = null, bool pointReadsOnly = false,
-        [CallerMemberName] string operation = "")
+        string[]? controlIds = null, [CallerMemberName] string operation = "")
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_operationTimeout);
@@ -50,7 +52,7 @@ public abstract partial class LibrarianJobStore
                     FlywheelStorageMetrics.GateWait.Record(System.Diagnostics.Stopwatch.GetElapsedTime(waiting).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly).NoSync();
+                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds).NoSync();
                     FlywheelStorageMetrics.Duration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     if (committed) return result;
@@ -69,17 +71,18 @@ public abstract partial class LibrarianJobStore
         finally { Interlocked.Decrement(ref lane.Pending); }
     }
 
-    private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly)
+    private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await BeforeOperation(ct).NoSync();
         ILibrarianContainer control = await _database.GetContainer(Control, ct).NoSync();
-        foreach (ILibrarianTable table in _tables)
-            table.Bind(await _database.GetContainer(table.Name, ct).NoSync(), ct);
+        ILibrarianTable[] tables = Session.Tables;
+        foreach (ILibrarianTable table in tables)
+            table.Bind(_database, _stringIds, ct);
         try
         {
             Session.NotifyServers = false;
-            string?[]? controlValues = pointReadsOnly ? null : await control.GetItems(_controlIds, ct).NoSync();
+            string?[]? controlValues = pointReadsOnly ? null : await control.GetItems(controlIds ?? _controlIds, ct).NoSync();
             Session.LifecycleRevision = controlValues?[1];
             string? format = controlValues is null ? await control.GetItem("format", ct).NoSync() : controlValues[0];
             if (format is not (null or "4" or "5")) throw new InvalidDataException("Unsupported Flywheel Librarian format.");
@@ -89,18 +92,19 @@ public abstract partial class LibrarianJobStore
             try { result = await action(now).NoSync(); }
             catch (InvalidDataException ex) { inconsistent = ex; }
             int writeCount = 0, touchedCount = 0;
-            foreach (ILibrarianTable table in _tables)
+            foreach (ILibrarianTable table in tables)
             {
                 writeCount += table.WriteCount;
                 if (table.Touched) touchedCount++;
             }
             var writes = new List<LibrarianWrite>(writeCount + (writeCount == 0 ? 0 : touchedCount + 3));
             var conditions = new List<LibrarianCondition>(touchedCount + 3);
-            for (int i = 0; i < _tables.Length; i++)
+            for (int i = 0; i < tables.Length; i++)
             {
-                ILibrarianTable table = _tables[i];
+                ILibrarianTable table = tables[i];
+                if (!table.Touched) continue;
                 table.AddWrites(writes);
-                table.AddConditions(conditions, Control, controlValues, i + 2);
+                table.AddConditions(conditions, Control, controlValues, controlIds is null ? i + 2 : Array.IndexOf(controlIds, table.Name));
             }
             conditions.Add(new LibrarianCondition(Control, "format", format));
             if (_idle.Touched) conditions.Add(new LibrarianCondition(Control, "revision", Session.LifecycleRevision));
@@ -114,7 +118,7 @@ public abstract partial class LibrarianJobStore
             if (writes.Count != 0)
             {
                 string next = Guid.NewGuid().ToString("N");
-                foreach (ILibrarianTable table in _tables)
+                foreach (ILibrarianTable table in tables)
                     if (table.WriteCount != 0) writes.Add(new LibrarianWrite(Control, table.Name, next));
                 // Renewals update authoritative ownership without serializing on the shared notification feed.
                 // They cannot make queued work eligible; dashboards read current lease details on demand.
@@ -138,7 +142,7 @@ public abstract partial class LibrarianJobStore
                 return (true, result);
             return (false, default!);
         }
-        finally { foreach (ILibrarianTable table in _tables) table.Reset(); }
+        finally { foreach (ILibrarianTable table in tables) table.Reset(); }
     }
     private JobChange[] Changes()
     {

@@ -67,19 +67,22 @@ public abstract partial class LibrarianJobStore
                 }
                 if (low >= buffer.PageCount) return [];
                 page = low;
-                entries = await _logPages.Get($"{jobId}:{page}") ?? [];
-                end = entries.ToList().FindIndex(entry => entry.Id == beforeId);
+                JobLogEntry[] archived = await _logPages.Get($"{jobId}:{page}") ?? [];
+                entries = archived;
+                end = Array.FindIndex(archived, entry => entry.Id == beforeId);
                 if (end < 0) return [];
             }
             var result = new List<JobLogEntry>(count);
             while (true)
             {
                 int start = Math.Max(0, end - (count - result.Count));
-                result.InsertRange(0, entries.Skip(start).Take(end - start));
+                for (int i = end - 1; i >= start; i--)
+                    result.Add(entries[i]);
                 if (result.Count == count || page <= buffer.DeletedPageCount) break;
                 entries = await _logPages.Get($"{jobId}:{--page}") ?? [];
                 end = entries.Count;
             }
+            result.Reverse();
             return result;
         }, pointReadsOnly: true);
     }

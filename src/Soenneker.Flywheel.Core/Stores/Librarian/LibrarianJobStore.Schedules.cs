@@ -259,7 +259,8 @@ public abstract partial class LibrarianJobStore
                 if (job.TargetNodeId is not null && !Terminal(job.State) && await _instanceChecks.GetEntry(job.Id) is null)
                     await _instanceChecks.Set(job.Id, Math.Max(now, job.CreatedAt + (long)InstanceGracePeriod.TotalMilliseconds));
             }
-            await _metadata.Set("instanceRepairOffset", instanceJobs.Count < batchSize ? 0 : (long)instanceRepairOffset + instanceJobs.Count);
+            long nextInstanceOffset = instanceJobs.Count < batchSize ? 0 : (long)instanceRepairOffset + instanceJobs.Count;
+            if (nextInstanceOffset != offsets[0]) await _metadata.Set("instanceRepairOffset", nextInstanceOffset);
             // Retire persisted schedules and queued executions from the removed archive exporter.
             if (await retiredRead is { Job.IsSystem: true })
                 await _schedules.Remove(RetiredExporter);
@@ -293,8 +294,9 @@ public abstract partial class LibrarianJobStore
             var continuing = new List<string>();
             expiredJobs = await RetainWorkflowMembers(expiredJobs, now, continuing);
             // Move past protected workflow members so they cannot starve unrelated history cleanup.
-            await _metadata.Set("retentionOffset", candidateCount < batchSize ? 0 :
-                (long)retentionOffset + Math.Max(0, candidateCount - expiredJobs.Count));
+            long nextRetentionOffset = candidateCount < batchSize ? 0 :
+                (long)retentionOffset + Math.Max(0, candidateCount - expiredJobs.Count);
+            if (nextRetentionOffset != offsets[1]) await _metadata.Set("retentionOffset", nextRetentionOffset);
             foreach (JobRecord job in expiredJobs) await RemoveExpiredJob(job, now);
             foreach (var bucket in expiredHistory) await _history.Remove(bucket.Key).NoSync();
             foreach (var rate in await ratesRead) await _rates.Remove(rate.Key).NoSync();

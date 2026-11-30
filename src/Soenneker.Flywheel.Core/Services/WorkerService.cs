@@ -70,7 +70,15 @@ public sealed class WorkerService(IJobExecutor executor, IJobStore store, Flywhe
             }
     }
 
-    public int WorkerCount => _pools.Values.Sum(pool => pool.WorkerCount.Read());
+    public int WorkerCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (WorkerPoolState pool in _pools.Values) count += pool.WorkerCount.Read();
+            return count;
+        }
+    }
     public IReadOnlyList<WorkerPoolCapacity> Pools => _pools.Values
         .Select(pool => new WorkerPoolCapacity(pool.Name, pool.WorkerCount.Read())).ToArray();
 
@@ -120,16 +128,19 @@ public sealed class WorkerService(IJobExecutor executor, IJobStore store, Flywhe
     private void ResizePoolLocked(WorkerPoolState pool)
     {
         int desired = pool.WorkerCount.Read();
-        WorkerState[] available = _workers.Where(x => x.Pool == pool && x.Retiring.Read() == 0).ToArray();
-        for (int i = desired; i < available.Length; i++)
+        int occupied = 0, active = 0;
+        foreach (WorkerState worker in _workers)
         {
-            available[i].Retiring.Write(1);
-            available[i].Wake.Cancel();
+            if (worker.Pool != pool) continue;
+            occupied++;
+            if (worker.Retiring.Read() != 0 || ++active <= desired) continue;
+            worker.Retiring.Write(1);
+            worker.Wake.Cancel();
         }
+
         // Retiring workers still own execution slots until their handlers return.
-        // Count them both against this pool and against the host's total budget.
-        int occupied = _workers.Count(x => x.Pool == pool);
-        for (int i = occupied; i < desired && _workers.Count < WorkerCount; i++)
+        int totalBudget = WorkerCount;
+        for (int i = occupied; i < desired && _workers.Count < totalBudget; i++)
         {
             var worker = new WorkerState(pool, _stoppingToken);
             _workers.Add(worker);
@@ -139,6 +150,7 @@ public sealed class WorkerService(IJobExecutor executor, IJobStore store, Flywhe
 
     private async Task Run(WorkerState worker, CancellationToken token)
     {
+        Action pulse = worker.Pool.Pulse;
         try
         {
             while (!token.IsCancellationRequested && worker.Retiring.Read() == 0)
@@ -148,7 +160,7 @@ public sealed class WorkerService(IJobExecutor executor, IJobStore store, Flywhe
                 try { await worker.Pool.Pending.Reader.ReadAsync(worker.Wake.Token); }
                 catch (OperationCanceledException) when (worker.Wake.IsCancellationRequested) { break; }
                 if (worker.Retiring.Read() != 0) break;
-                try { if (await executor.RunOnce(worker.Pool.Name, worker.Pool.Pulse, token, _executionStop.Token)) worker.Pool.Pulse(); }
+                try { if (await executor.RunOnce(worker.Pool.Name, pulse, token, _executionStop.Token)) pulse(); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
                 catch (Exception ex) { logger.LogError(ex, "Worker storage failure"); }
             }

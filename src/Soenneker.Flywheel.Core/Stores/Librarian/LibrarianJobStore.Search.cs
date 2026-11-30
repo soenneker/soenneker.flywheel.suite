@@ -31,17 +31,20 @@ public abstract partial class LibrarianJobStore
             ILibrarianContainer control = await _database.GetContainer(Control, deadline.Token);
             string? format = await control.GetItem("format", deadline.Token);
             if (format is not (null or "4" or "5")) throw new InvalidDataException("Unsupported Flywheel Librarian format.");
-            ILibrarianContainer jobs = await _database.GetContainer("flywheel.jobs", deadline.Token);
             string revisionKey = format == "5" ? "searchRevision" : "flywheel.jobs";
             var table = new LibrarianTable<string, JobSearchDocument>("jobs");
             var payloads = new LibrarianTable<string, string>("payloads");
-            ILibrarianContainer payloadContainer = await _database.GetContainer(payloads.Name, deadline.Token);
+            table.Bind(_database, _stringIds, deadline.Token);
+            payloads.Bind(_database, _stringIds, deadline.Token);
             for (int attempt = 0; attempt < 128; attempt++)
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 string? revision = await control.GetItem(revisionKey, deadline.Token);
-                table.Bind(jobs, deadline.Token);
-                payloads.Bind(payloadContainer, deadline.Token);
+                if (attempt != 0)
+                {
+                    table.Reset();
+                    payloads.Reset();
+                }
                 T result;
                 try { result = await read(table, payloads, await _clock(deadline.Token), deadline.Token); }
                 catch (InvalidDataException) when (!deadline.IsCancellationRequested)

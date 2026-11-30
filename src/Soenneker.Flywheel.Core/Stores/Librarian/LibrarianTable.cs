@@ -22,7 +22,10 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     private readonly Dictionary<string, string?> _writes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> _reads = new(StringComparer.Ordinal);
     private readonly Dictionary<TKey, string> _ids = new();
-    private ILibrarianContainer _container = null!;
+    private ILibrarianDatabase _database = null!;
+    private LibrarianStringIds _stringIds = null!;
+    private volatile ILibrarianContainer? _container;
+    private Task<ILibrarianContainer>? _opening;
     private CancellationToken _token;
     public string Name { get; } = "flywheel." + name;
     public int WriteCount => _writes.Count;
@@ -44,7 +47,7 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         if (_scanned)
         {
-            if (revisions is null) throw new InvalidOperationException("An indexed scan requires table revision tracking.");
+            if (revisions is null || index < 0) throw new InvalidOperationException("An indexed scan requires table revision tracking.");
             conditions.Add(new LibrarianCondition(controlContainer, Name, revisions[index]));
         }
         else
@@ -59,45 +62,79 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         }
     }
 
-    public IQueryable<LibrarianEntry<TKey, TValue>> Query()
+    public async ValueTask<IQueryable<LibrarianEntry<TKey, TValue>>> Query()
     {
         if (_writes.Count != 0) throw new InvalidOperationException("Queries must precede writes to the queried table.");
         Touched = true; _scanned = true;
-        return _container.BuildQueryable<LibrarianEntry<TKey, TValue>>();
+        var container = await GetContainer().NoSync();
+        return container.BuildQueryable<LibrarianEntry<TKey, TValue>>();
     }
 
     public ValueTask<LibrarianEntry<TKey, TValue>?> First(IQueryable<LibrarianEntry<TKey, TValue>> query) =>
         query.FirstOrDefault(_token);
 
     // Heartbeat utilization is a sample at read time. Concurrent claims or renewals may change it immediately.
-    public ValueTask<int> ObserveCount(Expression<Func<LibrarianEntry<TKey, TValue>, bool>> predicate) =>
-        _container.BuildQueryable<LibrarianEntry<TKey, TValue>>().Count(predicate, _token);
+    public async ValueTask<int> ObserveCount(Expression<Func<LibrarianEntry<TKey, TValue>, bool>> predicate)
+    {
+        var container = await GetContainer().NoSync();
+        return await container.BuildQueryable<LibrarianEntry<TKey, TValue>>().Count(predicate, _token).NoSync();
+    }
 
-    public ValueTask<int> Count(Expression<Func<LibrarianEntry<TKey, TValue>, bool>> predicate) =>
-        Query().Count(predicate, _token);
+    public async ValueTask<int> Count(Expression<Func<LibrarianEntry<TKey, TValue>, bool>> predicate)
+    {
+        var query = await Query().NoSync();
+        return await query.Count(predicate, _token).NoSync();
+    }
+
     private string Id(TKey key)
     {
         if (_ids.TryGetValue(key, out string? id)) return id;
-        id = Hash.Hash(JsonUtil.Serialize(key, LibraryJsonContext.Get<TKey>())!);
+        id = typeof(TKey) == typeof(string) && key is string text ? _stringIds.Get(text) :
+            Hash.Hash(JsonUtil.Serialize(key, LibraryJsonContext.Get<TKey>())!);
         _ids.Add(key, id);
         return id;
     }
 
-    public void Bind(ILibrarianContainer container, CancellationToken token)
+    public void Bind(ILibrarianDatabase database, LibrarianStringIds stringIds, CancellationToken token)
     {
-        _container = container;
+        _database = database;
+        _stringIds = stringIds;
         _token = token;
-        Reset();
     }
 
-    public void Reset() { _writes.Clear(); _reads.Clear(); _ids.Clear(); Touched = false; _scanned = false; }
+    private ValueTask<ILibrarianContainer> GetContainer()
+    {
+        if (_container is { } ready) return ValueTask.FromResult(ready);
+        lock (_ids)
+        {
+            if (_container is { } opened) return ValueTask.FromResult(opened);
+            if (_opening is not null) return new ValueTask<ILibrarianContainer>(_opening);
+            var pending = _database.GetContainer(Name, _token);
+            if (pending.IsCompletedSuccessfully)
+                return ValueTask.FromResult(_container = pending.Result);
+            _opening = pending.AsTask();
+            return new ValueTask<ILibrarianContainer>(_opening);
+        }
+    }
+
+    public void Reset()
+    {
+        _container = null;
+        _opening = null;
+        _writes.Clear();
+        _reads.Clear();
+        _ids.Clear();
+        Touched = false;
+        _scanned = false;
+    }
 
     private async ValueTask<string?> Read(string id)
     {
         Touched = true;
         _token.ThrowIfCancellationRequested();
         if (_writes.TryGetValue(id, out string? value) || _reads.TryGetValue(id, out value)) return value;
-        value = await _container.GetItem(id, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        value = await container.GetItem(id, _token).NoSync();
         _reads.Add(id, value);
         return value;
     }
@@ -139,18 +176,30 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         if (keys.Count == 0) return [];
         Touched = true;
+        bool fresh = _ids.Count == 0;
         var ids = new string[keys.Count];
-        var missing = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < keys.Count; i++)
-        {
             ids[i] = Id(keys[i]);
-            if (!_writes.ContainsKey(ids[i]) && !_reads.ContainsKey(ids[i])) missing.Add(ids[i]);
-        }
-        if (missing.Count > 0)
+
+        if (fresh && _ids.Count == keys.Count)
         {
-            string[] requested = missing.ToArray();
-            string?[] raw = await _container.GetItems(requested, _token).NoSync();
-            for (int i = 0; i < requested.Length; i++) _reads.Add(requested[i], raw[i]);
+            // Every key is new and distinct, so the full ID array is already the batch.
+            var container = await GetContainer().NoSync();
+            string?[] raw = await container.GetItems(ids, _token).NoSync();
+            for (int i = 0; i < ids.Length; i++) _reads.TryAdd(ids[i], raw[i]);
+        }
+        else
+        {
+            var missing = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in ids)
+                if (!_writes.ContainsKey(id) && !_reads.ContainsKey(id)) missing.Add(id);
+            if (missing.Count > 0)
+            {
+                string[] requested = missing.ToArray();
+                var container = await GetContainer().NoSync();
+                string?[] raw = await container.GetItems(requested, _token).NoSync();
+                for (int i = 0; i < requested.Length; i++) _reads.Add(requested[i], raw[i]);
+            }
         }
         var result = new TProjection?[keys.Count];
         for (int i = 0; i < keys.Count; i++)
@@ -194,8 +243,9 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         Touched = true; _scanned = true;
         string path = "value." + field;
-        await _container.EnsureIndex(path, _token).NoSync();
-        var page = await _container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: _writes.Count + 1,
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
+        var page = await container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: _writes.Count + 1,
             cancellationToken: _token).NoSync();
         foreach (var entry in page.Items)
             if (!_writes.ContainsKey(Id(entry.Key))) return entry.Value;
@@ -213,9 +263,10 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         Touched = true; _scanned = true;
         string path = "value." + field;
-        await _container.EnsureIndex(path, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
         // Staged writes can hide at most this many persisted matches. One extra match proves existence.
-        var page = await _container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: _writes.Count + 1,
+        var page = await container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: _writes.Count + 1,
             cancellationToken: _token).NoSync();
         if (page.Items.Any(entry => !_writes.ContainsKey(Id(entry.Key)))) return true;
         foreach (string? raw in _writes.Values)
@@ -231,9 +282,10 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     public async ValueTask<IReadOnlyList<LibrarianEntry<TKey, TValue>>> FindEntries(string path, object? value)
     {
         Touched = true; _scanned = true;
-        await _container.EnsureIndex(path, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
         // Keep indexed reads on the same serialization contract as raw reads and writes.
-        var page = await _container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: int.MaxValue,
+        var page = await container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: int.MaxValue,
             cancellationToken: _token).NoSync();
         if (_writes.Count == 0) return page.Items;
         var result = new List<LibrarianEntry<TKey, TValue>>(page.Items.Count + _writes.Count);
@@ -259,7 +311,8 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     public async ValueTask<List<TValue>> GetValues()
     {
         Touched = true; _scanned = true;
-        var items = await _container.GetAllItems(_token).NoSync();
+        var container = await GetContainer().NoSync();
+        var items = await container.GetAllItems(_token).NoSync();
         var result = new List<TValue>(items.Count + _writes.Count);
         foreach (string raw in items)
         {
@@ -274,7 +327,8 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         Touched = true; _scanned = true;
         var result = new List<KeyValuePair<TKey, TValue>>();
-        var items = await _container.GetAllItems(_token).NoSync();
+        var container = await GetContainer().NoSync();
+        var items = await container.GetAllItems(_token).NoSync();
         result.EnsureCapacity(items.Count + _writes.Count);
         foreach (string raw in items)
         {
@@ -310,11 +364,12 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         Touched = true;
         if (validateRange) _scanned = true;
-        await _container.EnsureIndex(path, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
         // Paged reads cannot include an uncommitted overlay: callers use them before staging writes.
         if (_writes.Count != 0) throw new InvalidOperationException("Range queries must precede writes to the queried table.");
         LibrarianJson.Register(LibraryJsonContext.Get<LibrarianEntry<TKey, TProjection>>());
-        var page = await _container.FindRangeByIndex<LibrarianEntry<TKey, TProjection>>(path, minimum, maximum,
+        var page = await container.FindRangeByIndex<LibrarianEntry<TKey, TProjection>>(path, minimum, maximum,
             descending, skip, take, _token).NoSync();
         return page.Items;
     }
@@ -324,8 +379,9 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         if (_writes.Count != 0) throw new InvalidOperationException("Range counts must precede writes to the queried table.");
         Touched = true;
         if (validateRange) _scanned = true;
-        await _container.EnsureIndex(path, _token).NoSync();
-        return await _container.CountRangeByIndex(path, minimum, maximum, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
+        return await container.CountRangeByIndex(path, minimum, maximum, _token).NoSync();
     }
 
     public ValueTask<int> Count(string field, object? value) => CountEntries("value." + field, value);
@@ -334,14 +390,16 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
     {
         if (_writes.Count != 0) return (await FindEntries(path, value).NoSync()).Count;
         Touched = true; _scanned = true;
-        await _container.EnsureIndex(path, _token).NoSync();
-        return await _container.CountByIndex(path, value, _token).NoSync();
+        var container = await GetContainer().NoSync();
+        await container.EnsureIndex(path, _token).NoSync();
+        return await container.CountByIndex(path, value, _token).NoSync();
     }
 
     public async ValueTask<int> CountAll()
     {
         Touched = true; _scanned = true;
-        int count = await _container.CountItems(_token).NoSync();
+        var container = await GetContainer().NoSync();
+        int count = await container.CountItems(_token).NoSync();
         foreach ((string id, string? value) in _writes)
         {
             // Set and Remove capture the original raw value before staging a change.

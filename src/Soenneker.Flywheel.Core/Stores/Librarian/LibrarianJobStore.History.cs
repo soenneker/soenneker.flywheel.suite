@@ -75,7 +75,7 @@ public abstract partial class LibrarianJobStore
             if (!active) await _idle.Set("latest", new IdleSample(now / 1000 * 1000, Session.LifecycleRevision)).NoSync();
             else await _idle.Remove("latest").NoSync();
             return active;
-        });
+        }, controlIds: _sampleControlIds);
     }
 
     public Task<IReadOnlyList<JobHistoryPoint>> GetLiveActivity(CancellationToken cancellationToken = default) =>
