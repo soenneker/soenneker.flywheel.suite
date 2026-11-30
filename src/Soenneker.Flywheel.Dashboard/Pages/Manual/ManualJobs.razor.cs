@@ -17,12 +17,24 @@ public partial class ManualJobs
     private Task? _refreshLoop;
     private readonly HashSet<string> _starting = [];
     private readonly DataTableOptions _options = new() { DefaultPageSize = 50, SearchDebounceMs = 300 };
-    private IReadOnlyList<ManualJobView> Filtered => _jobs?.Where(j => $"{j.Name} {j.Id} {j.Description}".Contains(_search, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
+    private IReadOnlyList<ManualJobView> Filtered { get; set; } = [];
+
+    private void UpdateFiltered()
+    {
+        Filtered = _jobs is null ? [] : _search.Length == 0 ? _jobs :
+            _jobs.Where(j => $"{j.Name} {j.Id} {j.Description}".Contains(_search, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
     private int Offset => Math.Min(_offset, Math.Max(0, (Filtered.Count - 1) / _pageSize * _pageSize));
 
     private void Search(DataTableServerSideRequest request)
     {
-        _search = request.Search?.Value?.Trim() ?? "";
+        string search = request.Search?.Value?.Trim() ?? "";
+        if (!string.Equals(_search, search, StringComparison.OrdinalIgnoreCase))
+        {
+            _search = search;
+            UpdateFiltered();
+        }
         _offset = Math.Max(0, request.Start);
         _pageSize = Math.Max(1, request.Length);
     }
@@ -42,11 +54,13 @@ public partial class ManualJobs
             {
                 Session.SetAuthenticated(false);
                 _jobs = null;
+                UpdateFiltered();
                 _loadError = "Your session has expired. Sign in again.";
                 return;
             }
             response.EnsureSucceeded();
             _jobs = response.Value ?? [];
+            UpdateFiltered();
             _loadError = null;
             Session.SetAuthenticated(true);
         }
