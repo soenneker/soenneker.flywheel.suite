@@ -2,6 +2,9 @@
 @namespace Soenneker.Flywheel.Dashboard.Pages.Settings
 @using Soenneker.Quark
 @layout FlywheelLayout
+@inherits LeptonCancellable
+@inject IFlywheelDashboardConsumer Consumer
+@inject DashboardNavigationOptions DashboardNavigation
 @inject DashboardLogOptions LogOptions
 
 <PageTitle>Settings · Flywheel</PageTitle>
@@ -26,9 +29,58 @@
             <Paragraph role="status" TextColor="TextColor.MutedForeground">This preference applies for this session; browser storage is unavailable.</Paragraph>
         }
     </Section>
+    @if (_cleanupAvailable)
+    {
+        <Section Border="Border.Is1" BorderColor="BorderColor.Border" Rounded="Rounded.Lg" Padding="Padding.Is6" Margin="Margin.FromTop.Is6" Style="max-width: 40rem;" aria-labelledby="storage-heading">
+            <H3 Id="storage-heading" TextSize="TextSize.Lg" FontWeight="FontWeight.Semibold">Retired Redis storage</H3>
+            <Paragraph TextColor="TextColor.MutedForeground" Margin="Margin.OnY.Is4">Queue a job to permanently delete keys from older Flywheel storage layouts in this namespace. Stop workers using those layouts and drain their queues first.</Paragraph>
+            <Check Checked="@_confirmed" CheckedChanged="@((bool value) => _confirmed = value)">The older layouts are out of use.</Check>
+            <Button Variant="ButtonVariant.Outline" Disabled="@(!_confirmed || _queuing)" OnClick="QueueCleanup">Queue cleanup job</Button>
+            @if (_jobId is not null)
+            {
+                <Paragraph role="status">Cleanup queued. <Anchor Href="@(DashboardNavigation.Path($"jobs/{Uri.EscapeDataString(_jobId)}"))">View job</Anchor></Paragraph>
+            }
+        </Section>
+    }
+    @if (_cleanupError is not null)
+    {
+        <Paragraph role="alert">@_cleanupError</Paragraph>
+    }
 </Main>
 
 @code {
-    private bool _logsNotSaved;
+    private bool _logsNotSaved, _cleanupAvailable, _confirmed, _queuing;
+    private string? _jobId, _cleanupError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var result = await Consumer.HasStorageCleanup(CancellationToken);
+            if (result.StatusCode == 404) return;
+            result.EnsureSucceeded();
+            _cleanupAvailable = result.Value;
+        }
+        catch (OperationCanceledException) when (IsCancellationRequested) { }
+        catch (Exception) { _cleanupError = "Could not load storage cleanup settings."; }
+    }
+
+    private async Task QueueCleanup()
+    {
+        if (!_confirmed || _queuing) return;
+        _queuing = true;
+        _cleanupError = _jobId = null;
+        try
+        {
+            var result = await Consumer.QueueStorageCleanup(CancellationToken);
+            result.EnsureSucceeded();
+            _jobId = result.Value!.Id;
+            _confirmed = false;
+        }
+        catch (OperationCanceledException) when (IsCancellationRequested) { }
+        catch (Exception) { _cleanupError = "Could not confirm the cleanup request. Check Jobs before retrying."; }
+        finally { _queuing = false; }
+    }
+
     private async Task ToggleExceptionFormatting(bool enabled) => _logsNotSaved = !await LogOptions.SetFormatExceptions(enabled);
 }

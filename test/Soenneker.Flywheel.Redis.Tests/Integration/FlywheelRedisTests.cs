@@ -23,6 +23,38 @@ namespace Soenneker.Flywheel.Redis.Tests;
 public sealed partial class FlywheelRedisTests
 {
     [Test]
+    public ValueTask CleanupJobDeletesOnlyRetiredLayouts(CancellationToken cancellationToken) => new(WithStore(async (store, db, ns) =>
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddFlywheel().AddRedis(o => o.Namespace = ns,
+            (_, _) => ValueTask.FromResult(db.Multiplexer));
+        await using var provider = services.BuildServiceProvider();
+        var job = provider.GetServices<IJobInvoker>().OfType<IRetiredStorageCleanupJob>().Single();
+        string legacyTag = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(ns)));
+        RedisKey[] retired = [.. Enumerable.Range(0, 300).Select(i => (RedisKey)($"flywheel:{{{ns}}}:containers:flywheel.jobs:{i}")),
+            $"flywheel.v6:{{{ns}}}:format", $"flywheel:{{{legacyTag}}}:v1:due"];
+        RedisKey[] preserved = [$"{LibrarianPrefix(ns)}sentinel", $"flywheel.v9:{{{ns}}}:format",
+            $"flywheel:{{{ns}-other}}:format", $"other:{{{ns}}}:format"];
+        try
+        {
+            await Task.WhenAll(retired.Concat(preserved).Select(k => db.StringSetAsync(k, "test")));
+            string id = await store.Enqueue(Request() with { Name = job.Name }, cancellationToken);
+            var lease = await store.Claim("cleanup-test", TimeSpan.FromMinutes(1), cancellationToken);
+            Check(lease?.Job.Id == id, "Cleanup job was not claimable");
+            await job.Invoke(provider, "{}", cancellationToken);
+            await job.Invoke(provider, "{}", cancellationToken);
+            Check((await Task.WhenAll(retired.Select(k => db.KeyExistsAsync(k)))).All(exists => !exists), "Retired keys survived cleanup");
+            Check((await Task.WhenAll(preserved.Select(k => db.KeyExistsAsync(k)))).All(exists => exists), "Cleanup crossed a layout or namespace boundary");
+            Check(await store.Finish(lease!, JobOutcome.Succeeded, null, TimeSpan.Zero, cancellationToken), "Cleanup lost its execution");
+        }
+        finally
+        {
+            await Task.WhenAll(retired.Concat(preserved).Select(k => db.KeyDeleteAsync(k)));
+        }
+    }));
+
+    [Test]
     public ValueTask CrossNodeFeedPublishesCommittedChangesAndResyncs(CancellationToken cancellationToken) => new ValueTask(WithStore(async (store, db, ns) =>
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

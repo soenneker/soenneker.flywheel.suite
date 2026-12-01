@@ -6,6 +6,11 @@ namespace Soenneker.Flywheel.Dashboard.Consumers.Abstract;
 /// <summary>Typed dashboard operations. Results preserve status codes for sign-in, missing resources, and unsupported store capabilities.</summary>
 public interface IFlywheelDashboardConsumer
 {
+    /// <summary>Checks if the storage provider supports retired layout cleanup.</summary>
+    ValueTask<OperationResult<bool>> HasStorageCleanup(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    /// <summary>Queues a new execution to delete retired provider keys.</summary>
+    ValueTask<OperationResult<StartedJob>> QueueStorageCleanup(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
     /// <summary>Reads up to 200 retained logs before a stable entry ID, in chronological order.</summary>
     ValueTask<OperationResult<List<LogEntry>>> GetLogs(string id, string beforeId, CancellationToken cancellationToken = default);
 

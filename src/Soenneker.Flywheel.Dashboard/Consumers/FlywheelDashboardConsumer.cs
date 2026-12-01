@@ -12,6 +12,12 @@ namespace Soenneker.Flywheel.Dashboard.Consumers;
 public sealed class FlywheelDashboardConsumer(IFlywheelApiClient apiClient, ILogger<FlywheelDashboardConsumer> logger, DashboardNavigationOptions navigation)
     : CoreConsumer(apiClient, logger, navigation.EnginePath == "/" ? "./" : navigation.EnginePath.Trim('/')), IFlywheelDashboardConsumer
 {
+    public ValueTask<OperationResult<bool>> HasStorageCleanup(CancellationToken cancellationToken = default) =>
+        Read<bool>("settings/storage-cleanup", cancellationToken);
+
+    public ValueTask<OperationResult<StartedJob>> QueueStorageCleanup(CancellationToken cancellationToken = default) =>
+        Write<StartedJob>("settings/storage-cleanup", null, cancellationToken);
+
     public ValueTask<OperationResult<List<LogEntry>>> GetLogs(string id, string beforeId, CancellationToken cancellationToken = default) =>
         Read<List<LogEntry>>($"jobs/{Uri.EscapeDataString(id)}/logs?beforeId={Uri.EscapeDataString(beforeId)}", cancellationToken);
 

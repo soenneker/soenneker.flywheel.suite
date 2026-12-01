@@ -1,3 +1,4 @@
+using Soenneker.Flywheel.Core.Services.Abstract;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Http;
@@ -15,6 +16,11 @@ public static class FlywheelJobsEndpoints
     internal static void Map(RouteGroupBuilder group)
     {
         FlywheelDefinitionEndpoints.Map(group);
+        group.MapGet("/settings/storage-cleanup", (HttpContext http, [FromServices] IEnumerable<IJobInvoker> jobs) =>
+            DashboardResults.Json(http.User.IsInRole("Flywheel.Operator") && jobs.OfType<IRetiredStorageCleanupJob>().Any()))
+            .WithName("FlywheelSettings_StorageCleanupAvailable").Produces<bool>();
+        group.MapPost("/settings/storage-cleanup", QueueStorageCleanup)
+            .WithName("FlywheelSettings_QueueStorageCleanup").Produces<StartedJob>().Produces(StatusCodes.Status501NotImplemented);
         group.MapGet("/jobs/manual", ListManual)
             .WithName("FlywheelJobs_ListManual").WithTags("Flywheel jobs")
             .WithSummary("Lists up to 200 registered manual jobs and their latest execution status.")
@@ -148,6 +154,16 @@ public static class FlywheelJobsEndpoints
         store is IManualJobStore manual
             ? DashboardResults.Json(await manual.ListManual(200, cancellationToken))
             : TypedResults.StatusCode(501);
+
+    private static async Task<IResult> QueueStorageCleanup([FromServices] IEnumerable<IJobInvoker> jobs,
+        [FromServices] IJobStore store, CancellationToken cancellationToken)
+    {
+        var job = jobs.OfType<IRetiredStorageCleanupJob>().SingleOrDefault();
+        if (job is null) return TypedResults.StatusCode(501);
+        string id = await store.Enqueue(new(job.Name, "{}", new JobPolicy { Timeout = TimeSpan.FromHours(1) },
+            TimeSpan.Zero, Description: "Delete retired storage keys"), cancellationToken);
+        return DashboardResults.Json(new StartedJob(id));
+    }
 
     /// <summary>Queues a fresh execution of a registered manual job.</summary>
     public static async ValueTask<IResult> RunManual([FromServices] IJobStore store, [FromRoute] string id, CancellationToken cancellationToken)
