@@ -8,7 +8,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="TUnit" Version="1.90.1" />
+    <PackageReference Include="TUnit" Version="1.90.2" />
     <ProjectReference Include="../../src/Soenneker.Flywheel.Filesystem/Soenneker.Flywheel.Filesystem.csproj" />
   </ItemGroup>
 </Project>
