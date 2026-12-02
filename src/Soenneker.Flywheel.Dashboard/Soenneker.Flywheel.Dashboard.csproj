@@ -45,24 +45,24 @@
     <ItemGroup>
         <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.45" />
         <PackageReference Include="Soenneker.Lepton.Suite" Version="11.0.164" />
-        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1838" Condition="'$(UseLocalQuarkProject)' != 'true'" />
+        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1839" Condition="'$(UseLocalQuarkProject)' != 'true'" />
         <ProjectReference Include="$(LocalQuarkProject)" Condition="'$(UseLocalQuarkProject)' == 'true'" />
         <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.0" />
-        <PackageReference Include="Soenneker.Blazor.Consumers.Core" Version="11.0.855" />
-        <PackageReference Include="Soenneker.Librarian.LocalStorage" Version="11.0.312" Condition="'$(UseLocalLibrarianProjects)' != 'true'" />
+        <PackageReference Include="Soenneker.Blazor.Consumers.Core" Version="11.0.856" />
+        <PackageReference Include="Soenneker.Librarian.LocalStorage" Version="11.0.313" Condition="'$(UseLocalLibrarianProjects)' != 'true'" />
         <ProjectReference Include="$(LocalLibrarianRoot)\src\Soenneker.Librarian.LocalStorage\Soenneker.Librarian.LocalStorage.csproj" Condition="'$(UseLocalLibrarianProjects)' == 'true'" />
-        <PackageReference Include="Soenneker.Extensions.HttpResponseMessage" Version="11.0.2705" />
+        <PackageReference Include="Soenneker.Extensions.HttpResponseMessage" Version="11.0.2706" />
         <ProjectReference Include="../Soenneker.Flywheel.Communication/Soenneker.Flywheel.Communication.csproj" />
-        <PackageReference Include="Soenneker.Quark.Gen.Tailwind.Manifest" Version="11.0.369" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Tailwind.Manifest" Version="11.0.370" PrivateAssets="all" />
         <PackageReference Include="Soenneker.SignalR.Web.Clients" Version="11.0.1567" />
         <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.137" />
-        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.355" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.359" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide.Abstractions" Version="11.0.37" />
     </ItemGroup>
     <ItemGroup><InternalsVisibleTo Include="Soenneker.Flywheel.Dashboard.Tests" /></ItemGroup>
     <ItemGroup>
         <PackageReference Include="Microsoft.AspNetCore.Components" Version="11.0.0" />
         <PackageReference Include="Soenneker.Dtos.ProblemDetails" Version="11.0.490" />
-        <PackageReference Include="Soenneker.Dtos.Results.Operation" Version="11.0.94" />
+        <PackageReference Include="Soenneker.Dtos.Results.Operation" Version="11.0.96" />
     </ItemGroup>
 </Project>
