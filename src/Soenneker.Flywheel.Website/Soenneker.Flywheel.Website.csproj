@@ -13,19 +13,19 @@
         <RazorSitemapEnabled>true</RazorSitemapEnabled>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Gen.Razor.ImageOptimizer.Avif" Version="11.0.234">
+        <PackageReference Include="Soenneker.Gen.Razor.ImageOptimizer.Avif" Version="11.0.236">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Soenneker.Gen.Razor.Sitemaps" Version="11.0.212">
+        <PackageReference Include="Soenneker.Gen.Razor.Sitemaps" Version="11.0.214">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1839" Condition="'$(UseLocalQuarkProject)' != 'true'" />
-        <PackageReference Include="Soenneker.Lepton.Suite" Version="11.0.164" />
+        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1841" Condition="'$(UseLocalQuarkProject)' != 'true'" />
+        <PackageReference Include="Soenneker.Lepton.Suite" Version="11.0.165" />
         <ProjectReference Include="$(LocalQuarkProject)" Condition="'$(UseLocalQuarkProject)' == 'true'" />
-        <PackageReference Include="Soenneker.Quark.Gen.Tailwind" Version="11.0.381" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Tailwind" Version="11.0.382" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.137" />
-        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.359" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.360" PrivateAssets="all" />
     </ItemGroup>
 </Project>
