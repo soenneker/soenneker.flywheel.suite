@@ -117,3 +117,14 @@ The [current-format-only run](dispatch-current-only.json), after compatibility r
 291,759 B and 5.44 ms per backlog operation, with 63 Redis commands. Renewal used 39,590 B and
 22 commands. These are separate local observations with the same workload and warmup settings;
 the historical comparison above remains labeled with its original implementation.
+
+## Redis client latency
+
+Set `FLYWHEEL_BENCHMARK_MODE=latency` and provide the StackExchange.Redis connection string in `FLYWHEEL_TEST_REDIS`. Run the client in the region and on the network path you want to measure.
+
+```powershell
+$env:FLYWHEEL_BENCHMARK_MODE = "latency"
+dotnet run --project test/Soenneker.Flywheel.Performance -c Release
+```
+
+The benchmark reuses one connection and reports client-side p50, p95, p99, and throughput for three rounds of 512-byte GETs and SETs (80/20) at concurrency 1 and 32. It deletes its run-specific keys on exit. The keys also expire after 15 minutes. Set `FLYWHEEL_BENCHMARK_OUTPUT` to save the JSON.
