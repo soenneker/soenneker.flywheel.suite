@@ -45,9 +45,9 @@ jobs:
 
       - name: Build source projects
         run: |
-          dotnet new sln --name CodeQL --format slnx
-          dotnet sln CodeQL.slnx add src/*/*.csproj
-          dotnet build CodeQL.slnx --configuration Release --verbosity minimal
+          for project in src/*/*.csproj; do
+            dotnet build "$project" --configuration Release --verbosity minimal
+          done
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
