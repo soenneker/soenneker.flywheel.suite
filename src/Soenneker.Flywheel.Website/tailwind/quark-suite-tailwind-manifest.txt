@@ -75,6 +75,7 @@
 --gap:
 --index:
 --initial-height:
+--line-number-width:{n}ch
 --marquee-gap:{ItemGap}
 --mobile-offset-bottom:
 --mobile-offset-left:
@@ -107,6 +108,7 @@
 --search-snippet-max-width:
 --search-snippet-min-width:
 --search-snippet-primary-color:
+--search-snippet-primary-foreground:
 --search-snippet-primary-hover:
 --search-snippet-shadow:
 --search-snippet-spacing-md:
@@ -191,13 +193,16 @@
 ?
 @(ResolvedShowWrapToggle
 @(Tools
+@(Wrap
 @(WrapLines
 @(_wrap
+@CornerClasses
 @container/card-header
 @container/field-group
 AM
 Accept
 Action
+ActivationChanged
 Add
 AddGroup
 AddQuarkThemeAsScoped
@@ -236,9 +241,11 @@ BreadcrumbSeparator
 Browse
 BulletList
 CSS
+Calendar
 CanRedo
 CanUndo
 Cancel
+CancelPreview
 Canceled
 Cancelling
 Candles
@@ -373,6 +380,8 @@ HandleMouseEnter
 HandleMouseLeave
 HandleOpenAutoFocus
 HandleOpenChanged
+HandlePointerEnter
+HandlePointerLeave
 HandlePreferencesVisibleChanged
 HandleSearch
 HandleSwitchChanged
@@ -522,6 +531,7 @@ OnParametersSetAsync
 OnRefreshClick
 OnTogglePlayback
 One
+One-time
 Only
 Open
 OpenAI
@@ -570,6 +580,7 @@ ParentValidations
 Pause
 Personalizes
 Pick
+Placeholder}
 Play
 Playback
 Please
@@ -581,11 +592,13 @@ PreventPanelAutoFocus
 PreventPointerDownDefault
 Preview
 PreviewAttributes
+PreviewChanged
 Previous
 Primary
 Privacy
 Pro
 Processing
+Progress
 PromptInputAttachmentsVersion
 Q1
 Q3
@@ -631,6 +644,7 @@ SaveView
 SavedViews
 Scheduler
 Scheduling
+Score
 Scroll
 Search
 SearchChanged
@@ -663,6 +677,8 @@ Sidebar
 SidebarContextState
 SidebarProvider
 Slide
+SlotHeight
+SlotHeight}px
 Snippet
 Some
 Sort
@@ -997,7 +1013,9 @@ aria-checked
 aria-controls
 aria-current
 aria-describedby
+aria-description
 aria-disabled
+aria-disabled:cursor-not-allowed
 aria-disabled:opacity-50
 aria-disabled:pointer-events-none
 aria-expanded
@@ -1036,8 +1054,6 @@ aria-pressed:text-accent-foreground
 aria-pressed:text-foreground
 aria-pressed:text-primary-foreground
 aria-readonly
-aria-readonly:cursor-not-allowed
-aria-readonly:opacity-50
 aria-selected
 aria-selected:text-muted-foreground
 aria-setsize
@@ -1114,6 +1130,8 @@ background/10
 background/90
 background:
 badge
+badge-anchor
+badge-anchor-overlay
 bar
 basis-[6.5rem]
 basis-full
@@ -1129,6 +1147,7 @@ before:size-2
 best
 better
 between
+bg-
 bg-[Canvas]
 bg-[color-mix(in_oklch,var(--foreground),var(--border)_38%)]
 bg-[color-mix(in_oklch,var(--surface),transparent_8%)]
@@ -1261,6 +1280,10 @@ breadcrumb-list
 breadcrumb-page
 breadcrumb-separator
 browsing
+bubble
+bubble-content
+bubble-group
+bubble-reactions
 but
 butt
 button
@@ -1339,6 +1362,7 @@ citation-carousel-index
 citation-carousel-next
 citation-carousel-pagination
 citation-carousel-prev
+citation-content
 citation-description
 citation-extra-count
 citation-favicon
@@ -1370,6 +1394,7 @@ cn-menu-translucent
 cn-rtl-flip
 cn-toast
 code
+code-block
 code-chip
 code-editor
 code-editor-file-input
@@ -1570,12 +1595,12 @@ dark:has-[>[data-slot=checkbox][data-state=checked]]:bg-primary/10
 dark:has-[>[data-slot=checkbox][data-state=checked]]:border-primary/20
 dark:has-[>[data-slot=radio-group-item][data-state=checked]]:bg-primary/10
 dark:has-[>[data-slot=radio-group-item][data-state=checked]]:border-primary/20
+dark:has-[[data-slot=input-group-control]:disabled]:bg-input/80
 dark:has-[[data-slot][aria-invalid=true]]:ring-destructive/40
 dark:has-[[data-state=checked]]:bg-primary/10
 dark:has-[[data-state=checked]]:border-primary/20
 dark:has-aria-invalid:border-destructive/50
 dark:has-aria-invalid:ring-destructive/40
-dark:has-disabled:bg-input/80
 dark:hover:bg-accent/50
 dark:hover:bg-destructive/30
 dark:hover:bg-input/50
@@ -1611,7 +1636,9 @@ data-[active=true]:text-sidebar-accent-foreground
 data-[active=true]:z-10
 data-[align=center]:items-center
 data-[align=end]:items-end
+data-[align=end]:self-end
 data-[align=start]:items-start
+data-[align=start]:self-start
 data-[at-capacity=true]:bg-muted
 data-[at-capacity=true]:border-muted-foreground/35
 data-[at-capacity=true]:opacity-60
@@ -1685,6 +1712,8 @@ data-[range-start=true]:hover:bg-primary
 data-[range-start=true]:hover:text-primary-foreground
 data-[range-start=true]:text-primary-foreground
 data-[read=false]:bg-accent
+data-[readonly=true]:cursor-not-allowed
+data-[readonly=true]:opacity-50
 data-[selected-single=true]:bg-primary
 data-[selected-single=true]:hover:bg-primary
 data-[selected-single=true]:hover:text-primary-foreground
@@ -1707,6 +1736,7 @@ data-[side=bottom]:inset-x-0
 data-[side=bottom]:max-h-[50vh]
 data-[side=bottom]:slide-in-from-top-2
 data-[side=bottom]:translate-y-1
+data-[side=end]:ms-auto
 data-[side=inline-end]:slide-in-from-left-2
 data-[side=inline-start]:slide-in-from-right-2
 data-[side=left]:-translate-x-1
@@ -1731,6 +1761,7 @@ data-[side=right]:slide-in-from-left-2
 data-[side=right]:sm:max-w-sm
 data-[side=right]:translate-x-1
 data-[side=right]:w-3/4
+data-[side=start]:me-auto
 data-[side=top]:-translate-y-1
 data-[side=top]:border-b
 data-[side=top]:data-[state=closed]:slide-out-to-top
@@ -1738,6 +1769,7 @@ data-[side=top]:data-[state=open]:slide-in-from-top
 data-[side=top]:h-auto
 data-[side=top]:inset-x-0
 data-[side=top]:max-h-[50vh]
+data-[side=top]:order-first
 data-[side=top]:slide-in-from-bottom-2
 data-[side=top]:top-0
 data-[size=default]:h-8
@@ -1809,6 +1841,8 @@ data-[state=unchecked]:bg-input
 data-[state=unchecked]:translate-x-0
 data-[state=visible]:animate-in
 data-[state=visible]:fade-in
+data-[variant=border]:border-b
+data-[variant=border]:pb-2
 data-[variant=compact]:flex
 data-[variant=compact]:items-center
 data-[variant=compact]:justify-center
@@ -1834,6 +1868,7 @@ data-[variant=detailed]:p-2
 data-[variant=detailed]:pr-3
 data-[variant=detailed]:shrink-0
 data-[variant=detailed]:w-auto
+data-[variant=ghost]:max-w-full
 data-[variant=grid]:gap-2
 data-[variant=grid]:grid
 data-[variant=grid]:grid-cols-2
@@ -1864,6 +1899,10 @@ data-[variant=pasted]:justify-center
 data-[variant=pasted]:p-2
 data-[variant=pasted]:shrink-0
 data-[variant=pasted]:w-[156px]
+data-[variant=separator]:after:border-t
+data-[variant=separator]:after:flex-1
+data-[variant=separator]:before:border-t
+data-[variant=separator]:before:flex-1
 data-[vaul-drawer-direction=bottom]:border-t
 data-[vaul-drawer-direction=bottom]:bottom-0
 data-[vaul-drawer-direction=bottom]:data-[state=closed]:slide-out-to-bottom-full
@@ -1913,6 +1952,7 @@ data-checked
 data-checked:bg-muted
 data-checked:border-primary/40
 data-chips
+data-clipboard-enabled
 data-collapsible
 data-combobox-multiple
 data-combobox-slot
@@ -1964,6 +2004,7 @@ data-modal
 data-mode
 data-motion
 data-multiple
+data-node-description
 data-node-id
 data-node-x
 data-node-y
@@ -2171,6 +2212,7 @@ end-2
 end-2.5
 end-3
 end-4
+end-7
 end-8
 endpoint
 ene
@@ -2288,6 +2330,7 @@ flow-root
 flows
 focus-visible:!ring-0
 focus-visible:!ring-offset-0
+focus-visible:-outline-offset-2
 focus-visible:[&>[data-sidebar=rail-trigger]]:ring-2
 focus-visible:[&>[data-sidebar=rail-trigger]]:ring-sidebar-ring
 focus-visible:after:border-ring
@@ -2298,9 +2341,11 @@ focus-visible:border-destructive/40
 focus-visible:border-primary
 focus-visible:border-ring
 focus-visible:outline-1
+focus-visible:outline-2
 focus-visible:outline-hidden
 focus-visible:outline-none
 focus-visible:outline-ring
+focus-visible:outline-solid
 focus-visible:ring-0
 focus-visible:ring-1
 focus-visible:ring-2
@@ -2544,15 +2589,25 @@ group-data-[streaming=true]:shimmer-repeat-delay-0
 group-data-[streaming=true]:shimmer-spread-50
 group-data-[type=radio]/questionnaire-choice:rounded-full
 group-data-[variant=default]/tabs-list:data-[state=active]:shadow-sm
+group-data-[variant=destructive]/bubble:border
+group-data-[variant=destructive]/bubble:border-destructive
 group-data-[variant=floating]:ring-1
 group-data-[variant=floating]:ring-sidebar-border
 group-data-[variant=floating]:rounded-lg
 group-data-[variant=floating]:shadow-sm
+group-data-[variant=ghost]/bubble:p-0
 group-data-[variant=line]/tabs-list:bg-transparent
 group-data-[variant=line]/tabs-list:data-[state=active]:after:opacity-100
 group-data-[variant=line]/tabs-list:data-[state=active]:bg-transparent
 group-data-[variant=line]/tabs-list:data-[state=active]:shadow-none
+group-data-[variant=muted]/bubble:bg-muted
+group-data-[variant=outline]/bubble:border
 group-data-[variant=outline]/field-group:-mb-2
+group-data-[variant=primary]/bubble:bg-primary
+group-data-[variant=primary]/bubble:text-primary-foreground
+group-data-[variant=secondary]/bubble:bg-secondary
+group-data-[variant=secondary]/bubble:text-secondary-foreground
+group-data-[variant=tinted]/bubble:bg-primary/10
 group-data-[vaul-drawer-direction=bottom]/drawer-content:text-center
 group-data-[vaul-drawer-direction=top]/drawer-content:text-center
 group-data-[viewport=false]/navigation-menu:bg-popover
@@ -2624,6 +2679,7 @@ group/announcement
 group/avatar
 group/avatar-group
 group/badge
+group/bubble
 group/button
 group/button-group
 group/calendar
@@ -2764,6 +2820,7 @@ has-[>svg]:p-0
 has-[>svg]:px-2.5
 has-[>svg]:px-3
 has-[>textarea]:h-auto
+has-[[data-slot=input-group-control]:disabled]:bg-input/50
 has-[[data-slot=input-group-control]:focus-visible]:border-ring
 has-[[data-slot=input-group-control]:focus-visible]:ring-3
 has-[[data-slot=input-group-control]:focus-visible]:ring-[3px]
@@ -2807,7 +2864,6 @@ has-data-[slot=combobox-chip]:px-1
 has-data-[slot=kbd]:pr-1.5
 has-data-[slot=pill-close]:pr-1
 has-data-[variant=inset]:bg-sidebar
-has-disabled:bg-input/50
 has-disabled:cursor-not-allowed
 has-disabled:opacity-50
 has-disabled:pointer-events-none
@@ -2819,7 +2875,7 @@ headers
 heading
 height
 height:
-height:960px
+height:{48
 help
 hh:mm
 hidden
@@ -3131,6 +3187,9 @@ maio
 mar
 margin:
 mark
+marker
+marker-content
+marker-icon
 marketing
 marquee
 marquee-track
@@ -3196,6 +3255,7 @@ max-sm:max-h-dvh!
 max-sm:max-w-none!
 max-sm:overflow-y-auto
 max-sm:rounded-none!
+max-sm:size-6
 max-sm:top-0!
 max-sm:translate-none!
 max-sm:w-full!
@@ -3205,6 +3265,7 @@ max-w-(--available-width)
 max-w-0
 max-w-110
 max-w-16
+max-w-4/5
 max-w-48
 max-w-7xl
 max-w-[1400px]
@@ -3260,13 +3321,10 @@ md:gap-2
 md:grid-cols-[10rem_auto]
 md:grow
 md:h-0.5
-md:h-6
 md:h-[2.5rem]
 md:h-[var(--console-height-medium)]
 md:items-center
-md:justify-center
 md:justify-end
-md:leading-none
 md:left-[calc(50%+1.25rem)]
 md:m-2
 md:max-h-[var(--console-height-medium)]
@@ -3300,6 +3358,7 @@ md:w-[2.5rem]
 md:w-[calc(100%-2.5rem)]
 md:w-auto
 md:whitespace-nowrap
+me-3
 me-auto
 measurement
 media
@@ -3367,6 +3426,7 @@ min-h-[1.5rem]
 min-h-[104px]
 min-h-[1lh]
 min-h-[9.375rem]
+min-h-[calc(25px/var(--node-editor-zoom,1))]
 min-h-[var(--console-height-small)]
 min-h-svh
 min-height
@@ -3387,6 +3447,7 @@ min-w-[120px]
 min-w-[14ch]
 min-w-[18rem]
 min-w-[96px]
+min-w-[calc(25px/var(--node-editor-zoom,1))]
 min-w-[calc(var(--anchor-width)+--spacing(7))]
 min-width:
 min-width:max-content
@@ -3467,7 +3528,6 @@ navigation-menu-link
 navigation-menu-list
 navigation-menu-trigger
 navigation-menu-viewport
-nd
 ne
 necessary
 neutral
@@ -3985,7 +4045,6 @@ radio-group-item
 rail
 rail-trigger
 range
-rd
 rdp-caption_label
 rdp-chevron
 rdp-day
@@ -4353,7 +4412,6 @@ sr-only
 src
 srcdoc
 srcset
-st
 stable
 stack
 standard
@@ -4480,22 +4538,24 @@ text-current/70
 text-destructive
 text-ellipsis
 text-emerald-700
+text-end
 text-foreground
 text-foreground/60
 text-foreground/80
 text-green-400
 text-green-600
+text-green-700
 text-inherit
 text-left
 text-lg
 text-muted-foreground
-text-muted-foreground/50
 text-popover-foreground
 text-pretty
 text-primary
 text-primary-foreground
 text-red-400
 text-red-600
+text-red-700
 text-right
 text-secondary-foreground
 text-shimmer
@@ -4510,7 +4570,6 @@ text-white
 text-xl
 text-xs
 textarea
-th
 than
 the
 theme
@@ -4569,6 +4628,9 @@ touch
 touch-action:none
 touch-manipulation
 touch-none
+trace
+trace-content
+trace-line
 tracking-normal
 tracking-tight
 tracking-wide
@@ -4679,6 +4741,7 @@ vs
 vs-dark
 w-(--anchor-width)
 w-(--cell-size)
+w-(--line-number-width)
 w-(--sidebar-width)
 w-0
 w-0.5
@@ -4734,6 +4797,7 @@ will-change:
 with
 within
 wrap
+wrap-anywhere
 wrap-break-word
 write
 xMidYMid
