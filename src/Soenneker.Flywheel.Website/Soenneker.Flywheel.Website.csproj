@@ -24,7 +24,7 @@
         <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1875" Condition="'$(UseLocalQuarkProject)' != 'true'" />
         <PackageReference Include="Soenneker.Lepton.Suite" Version="11.0.172" />
         <ProjectReference Include="$(LocalQuarkProject)" Condition="'$(UseLocalQuarkProject)' == 'true'" />
-        <PackageReference Include="Soenneker.Quark.Gen.Tailwind" Version="11.0.399" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Tailwind" Version="11.0.400" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.140" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.372" PrivateAssets="all" />
     </ItemGroup>
