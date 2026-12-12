@@ -15,6 +15,9 @@ public partial class Schedules
     private string _recurringSearch = "";
     private List<RecurringScheduleView>? _recurringSource;
     private string? _cachedRecurringSearch;
+    private List<RecurringScheduleView>? _searchSource;
+    private string[]? _searchText;
+    private System.Globalization.CultureInfo? _searchCulture;
     private IReadOnlyList<RecurringScheduleView> _filteredRecurring = [];
     private RecurringScheduleView? _selectedSchedule;
     private bool _drawerVisible;
@@ -29,6 +32,10 @@ public partial class Schedules
         e.Key is "Enter" or " " ? ShowScheduleDrawer(schedule) : Task.CompletedTask;
     protected override void SchedulesChanged()
     {
+        _searchSource = null;
+        _cachedRecurringSearch = null;
+        _searchText = null;
+        _recurringSource = null;
         if (_selectedSchedule is { } selected && _schedules is not null)
             {
                 _selectedSchedule = _schedules.Recurring.FirstOrDefault(schedule => schedule.Id == selected.Id);
@@ -54,13 +61,25 @@ public partial class Schedules
         get
         {
             List<RecurringScheduleView>? source = _schedules?.Recurring;
+            var culture = System.Globalization.CultureInfo.CurrentCulture;
+            if (!ReferenceEquals(source, _searchSource) || !ReferenceEquals(culture, _searchCulture))
+            {
+                _searchSource = source;
+                _searchCulture = culture;
+                _searchText = null;
+                _cachedRecurringSearch = null;
+            }
             if (ReferenceEquals(source, _recurringSource) && _cachedRecurringSearch == _recurringSearch)
                 return _filteredRecurring;
             _recurringSource = source;
             _cachedRecurringSearch = _recurringSearch;
-            IEnumerable<RecurringScheduleView> filtered = source is null ? [] : _recurringSearch.Length == 0 ? source :
-                source.Where(schedule => $"{schedule.Name} {schedule.Id} {schedule.Cron} {schedule.TimeZoneId} {TimeZoneLabel(schedule.TimeZoneId, schedule.DueAt)} Every {IntervalLabel(schedule.Interval)}"
-                    .Contains(_recurringSearch, StringComparison.OrdinalIgnoreCase));
+            IEnumerable<RecurringScheduleView> filtered = source is null ? [] : source;
+            if (source is not null && _recurringSearch.Length != 0)
+            {
+                _searchText ??= source.Select(static schedule =>
+                    $"{schedule.Name} {schedule.Id} {schedule.Cron} {schedule.TimeZoneId} {TimeZoneLabel(schedule.TimeZoneId, schedule.DueAt)} Every {IntervalLabel(schedule.Interval)}").ToArray();
+                filtered = source.Where((_, index) => _searchText[index].Contains(_recurringSearch, StringComparison.OrdinalIgnoreCase));
+            }
             IOrderedEnumerable<RecurringScheduleView>? ordered = null;
             foreach (DataTableOrderRequest order in _recurringOrder)
             {
