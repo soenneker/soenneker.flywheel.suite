@@ -5,6 +5,23 @@ namespace Soenneker.Flywheel.Dashboard.Tests;
 public sealed class DashboardLiveActivityStateTests
 {
     [Test]
+    public void SparseHistoryExpiresIndependentGauges()
+    {
+        var state = new DashboardLiveActivityState(new ActivityClock());
+        var history = Enumerable.Range(1, 200).Select(i => new JobHistoryPoint(i * 1000, 0, 0, 0, 0)
+        {
+            ScheduledCount = 1, QueuedCount = 2
+        }).ToList();
+        state.Update(history, Totals());
+        foreach (string field in new[] { "_scheduledSamples", "_queuedSamples" })
+        {
+            var samples = (Dictionary<long, double?>)typeof(DashboardLiveActivityState)
+                .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(state)!;
+            Check(samples.Count == 61 && samples.Keys.Min() == 140000, "Sparse samples escaped the rolling window.");
+        }
+    }
+
+    [Test]
     public void ClockTicksAppendWithoutRebuildingRetainedSamples()
     {
         var clock = new ActivityClock();

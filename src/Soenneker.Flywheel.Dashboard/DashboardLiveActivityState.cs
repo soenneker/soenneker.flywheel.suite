@@ -47,7 +47,9 @@ internal sealed class DashboardLiveActivityState(TimeProvider? timeProvider = nu
         // before recording the newest observation, without inventing pre-session data.
         if (_runningSamples.Count > 0)
         {
-            long previous = _runningSamples.Keys.Max();
+            long previous = long.MinValue;
+            foreach (long key in _runningSamples.Keys)
+                previous = Math.Max(previous, key);
             for (long timestamp = Math.Max(previous + 1000, last - 60000); timestamp < last; timestamp += 1000)
             {
                 _runningSamples[timestamp] = _runningSamples[previous];
@@ -59,11 +61,19 @@ internal sealed class DashboardLiveActivityState(TimeProvider? timeProvider = nu
         _runningSamples[last] = totals?.Live == false ? null : totals?.RunningCount;
         _scheduledSamples[last] = totals?.Live == false ? null : totals?.ScheduledCount;
         _queuedSamples[last] = totals?.Live == false ? null : totals?.QueuedCount;
-        foreach (long expired in _runningSamples.Keys.Where(timestamp => timestamp < last - 60000).ToArray())
+        long first = last - 60000;
+        Expire(_runningSamples, first);
+        Expire(_scheduledSamples, first);
+        Expire(_queuedSamples, first);
+    }
+
+    private static void Expire(Dictionary<long, double?> samples, long first)
+    {
+        // Dictionary.Remove preserves active enumerators on .NET Core 3 and later.
+        foreach (long timestamp in samples.Keys)
         {
-            _runningSamples.Remove(expired);
-            _scheduledSamples.Remove(expired);
-            _queuedSamples.Remove(expired);
+            if (timestamp < first)
+                samples.Remove(timestamp);
         }
     }
 
