@@ -4,6 +4,18 @@ namespace Soenneker.Flywheel.Dashboard.Tests;
 public sealed class DashboardTimeZoneTests
 {
     [Test]
+    public async ValueTask WindowsSelectionIsStoredAsIana(CancellationToken cancellationToken)
+    {
+        if (!TimeZoneInfo.TryConvertWindowsIdToIanaId("Central Standard Time", out string? iana))
+            return;
+
+        var browser = new TestPreferenceDatabase();
+        var zone = new DashboardTimeZone(browser);
+        await zone.Select("Central Standard Time");
+        Check(await browser.GetPreference("flywheel.timezone") == iana, "Expected an IANA preference.");
+    }
+
+    [Test]
     public async ValueTask SelectedZoneSurvivesReloadAndHandlesDaylightSaving(CancellationToken cancellationToken)
     {
         var browser = new TestPreferenceDatabase();

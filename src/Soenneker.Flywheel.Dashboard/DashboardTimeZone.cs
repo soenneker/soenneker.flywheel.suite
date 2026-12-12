@@ -36,7 +36,11 @@ public sealed class DashboardTimeZone([FromKeyedServices(DashboardPreferenceStor
     {
         _selectedZone = TimeZoneInfo.FindSystemTimeZoneById(id);
         Changed?.Invoke();
-        return await Save("flywheel.timezone", id);
+        if (_selectedZone.HasIanaId || _selectedZone == TimeZoneInfo.Utc)
+            return await Save("flywheel.timezone", _selectedZone.Id);
+
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(_selectedZone.Id, out string? ianaId) &&
+               await Save("flywheel.timezone", ianaId);
     }
 
     /// <summary>Updates and persists whether dashboard timezone conversion is enabled.</summary>
