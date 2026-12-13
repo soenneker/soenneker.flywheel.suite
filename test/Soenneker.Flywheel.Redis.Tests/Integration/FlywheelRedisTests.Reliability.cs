@@ -30,6 +30,28 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask ConcurrentRenewalsKeepOwnershipAcrossKeyCacheCollisions(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        // More active leases than cache slots guarantees replacement, regardless of the hash seed.
+        var leases = new JobLease[65];
+        TimeSpan duration = TimeSpan.FromMinutes(1);
+        for (int i = 0; i < leases.Length; i++)
+        {
+            await store.Enqueue(Request(), ct);
+            leases[i] = (await store.Claim("worker", duration, ct))!;
+        }
+
+        await using var peer = new RedisJobStore(_ => Task.FromResult(db), ns);
+        LeaseStatus[] first = await Task.WhenAll(leases.Select(lease => store.Renew(lease, duration, ct)));
+        Check(first.All(status => status == LeaseStatus.Renewed), "A cache collision lost ownership.");
+        for (int i = 0; i < leases.Length; i += 2) await peer.Cancel(leases[i].Job.Id, ct);
+        LeaseStatus[] second = await Task.WhenAll(leases.Select(lease => store.Renew(lease, duration, ct)));
+        for (int i = 0; i < leases.Length; i++)
+            Check(second[i] == (i % 2 == 0 ? LeaseStatus.CancellationRequested : LeaseStatus.Renewed),
+                "A renewal used stale ownership or another lease's cancellation state.");
+    }));
+
+    [Test]
     public ValueTask RenewalChecksCurrentFormatBeforeExtendingOwnership(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
     {
         await using var database = OpenLibrarian(db, ns);

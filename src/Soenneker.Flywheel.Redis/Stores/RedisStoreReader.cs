@@ -217,12 +217,20 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         return (pending, ordered < 0 ? null : ordered == 1, revisions, head, null);
     }
 
+    private volatile Tuple<string, RedisKey>? _lastPolicyKey;
+
     private void AddClaimKeys(RedisKey[] keys, int offset, string normalized, string policy)
     {
         keys[offset] = _prefix + "flywheel.jobs:document:" + normalized;
         keys[offset + 1] = _prefix + "flywheel.running:document:" + normalized;
         keys[offset + 2] = _prefix + "flywheel.payloads:document:" + normalized;
-        keys[offset + 3] = _prefix + "flywheel.policies:document:" + RedisIndexValue.KeySegment(policy.ToUpperInvariant());
+        var cached = _lastPolicyKey;
+        if (cached is null || cached.Item1 != policy)
+        {
+            RedisKey key = _prefix + "flywheel.policies:document:" + RedisIndexValue.KeySegment(policy.ToUpperInvariant());
+            _lastPolicyKey = cached = Tuple.Create(policy, key);
+        }
+        keys[offset + 3] = cached.Item2;
     }
 
     private static void Seed(RedisResult result, string id, string policy, Action<string, string, string, string?[]> seed)
@@ -289,13 +297,27 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             redis.call('HGET', KEYS[2], 'json'), redis.call('HGET', KEYS[3], 'json')} }
         """;
 
+    // Only cache immutable key names. Collisions replace an entry without affecting
+    // in-flight reads, which always fetch the format, ownership and primary clock.
+    private readonly Tuple<string, RedisKey[]>?[] _renewalKeys = new Tuple<string, RedisKey[]>?[64];
+
+    private RedisKey[] RenewalKeys(string id)
+    {
+        int slot = StringComparer.Ordinal.GetHashCode(id) & (_renewalKeys.Length - 1);
+        var cached = Volatile.Read(ref _renewalKeys[slot]);
+        if (cached is not null && cached.Item1 == id) return cached.Item2;
+
+        string key = RedisIndexValue.KeySegment(id.ToUpperInvariant());
+        RedisKey[] keys = [PackedKey, _prefix + "flywheel.jobs:document:" + key, _prefix + "flywheel.running:document:" + key];
+        Volatile.Write(ref _renewalKeys[slot], Tuple.Create(id, keys));
+        return keys;
+    }
+
     internal async ValueTask<(string?[] Values, long? Timestamp)> Renewal(string id, CancellationToken token)
     {
         IDatabase store = await database(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        string key = RedisIndexValue.KeySegment(id.ToUpperInvariant());
-        RedisKey[] keys = [PackedKey, _prefix + "flywheel.jobs:document:" + key, _prefix + "flywheel.running:document:" + key];
-        var result = (RedisResult[])(await store.ScriptEvaluateAsync(RenewalScript, keys, flags: CommandFlags.DemandMaster)
+        var result = (RedisResult[])(await store.ScriptEvaluateAsync(RenewalScript, RenewalKeys(id), flags: CommandFlags.DemandMaster)
             .WaitAsync(token).ConfigureAwait(false))!;
         return ((string?[])result[1]!, result[0].IsNull ? null : (long)result[0]);
     }

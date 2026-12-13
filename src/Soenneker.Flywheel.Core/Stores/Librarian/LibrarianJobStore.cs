@@ -336,10 +336,12 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
     public Task<LeaseStatus> Renew(JobLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
     {
         long milliseconds = Duration(duration);
-        return Mutate(cancellationToken, async now =>
+        // Return the owned record through the same reference-type transaction path
+        // already used by claims. Map the committed attempt only, including retries.
+        return Status(Mutate<JobRecord?>(cancellationToken, async now =>
         {
             JobRecord? job = await Owned(lease, now);
-            if (job is null) return LeaseStatus.Lost;
+            if (job is null) return null;
             var renewed = job with { LeaseUntil = now + milliseconds, LastLeaseUntil = now + milliseconds, LastLeaseRenewedAt = now };
             if (renewed.Payload.Length != 0)
             {
@@ -349,8 +351,15 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             }
             await _jobs.Set(job.Id, renewed);
             await _running.Set(job.Id, new RunningEntry(job.Name, renewed.LeaseUntil, PartitionId(job)));
+            return renewed;
+        }, publishChanges: false, lane: _renewals, pointReadsOnly: true, jobId: lease.Job.Id, jobTables: RenewalTables));
+
+        static async Task<LeaseStatus> Status(Task<JobRecord?> transaction)
+        {
+            JobRecord? job = await transaction.ConfigureAwait(false);
+            if (job is null) return LeaseStatus.Lost;
             return job.CancelRequested ? LeaseStatus.CancellationRequested : LeaseStatus.Renewed;
-        }, publishChanges: false, lane: _renewals, pointReadsOnly: true, jobId: lease.Job.Id, jobTables: RenewalTables);
+        }
     }
 
     public Task<bool> Finish(JobLease lease, JobOutcome outcome, string? error, TimeSpan retryDelay,

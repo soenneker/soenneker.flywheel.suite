@@ -25,7 +25,9 @@ public static class RedisContentionBenchmark
         int hostCount = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_BENCHMARK_HOSTS"), out int hosts) ? hosts : 4;
         int perHost = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_LEASES_PER_HOST"), out int leasesPerHost) ? leasesPerHost : 1;
         if (hostCount is < 1 or > 64 || perHost is < 1 or > 256) throw new ArgumentOutOfRangeException();
-        bool stagger = Environment.GetEnvironmentVariable("FLYWHEEL_STAGGER_RENEWALS") == "1";
+        int intervalMs = Setting("FLYWHEEL_RENEWAL_INTERVAL_MS", 100, 1, 10000);
+        int defaultSpread = Environment.GetEnvironmentVariable("FLYWHEEL_STAGGER_RENEWALS") == "1" ? Math.Min(intervalMs / 4, 250) : 0;
+        int spreadMs = Setting("FLYWHEEL_RENEWAL_SPREAD_MS", defaultSpread, 0, intervalMs - 1);
         bool profile = Environment.GetEnvironmentVariable("FLYWHEEL_PROFILE_RENEWALS") == "1";
         var traces = new ConcurrentBag<RenewalTrace>();
         var active = new AsyncLocal<RenewalTrace?>();
@@ -71,7 +73,7 @@ public static class RedisContentionBenchmark
             if (instrument.Name == "librarian.redis.batch.wait") trace.BatchWaitMs = (trace.BatchWaitMs ?? 0) + value;
         });
         listener.Start();
-        var renewals = new ConcurrentBag<(double StartMs, double DurationMs)>();
+        var renewals = new ConcurrentBag<(double StartMs, double DurationMs, bool First)>();
         var operations = new ConcurrentBag<double>();
         var claimTimes = new double[hostCount * jobsPerHost];
         var completionTimes = worker ? new double[claimTimes.Length] : null;
@@ -97,21 +99,23 @@ public static class RedisContentionBenchmark
             {
                 RedisJobStore host = stores[i % hostCount];
                 JobLease lease = leases[i];
-                background.Add(Loop(TimeSpan.FromMilliseconds(100), async token =>
+                bool firstRenewal = true;
+                background.Add(Loop(TimeSpan.FromMilliseconds(intervalMs), async token =>
                 {
                     if (profile) active.Value = new RenewalTrace();
                     long start = Stopwatch.GetTimestamp();
                     if (await host.Renew(lease, TimeSpan.FromSeconds(30), token) != LeaseStatus.Renewed)
                         throw new InvalidOperationException("A live lease was lost under contention.");
                     double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                    renewals.Add((Stopwatch.GetElapsedTime(origin, start).TotalMilliseconds, elapsedMs));
+                    renewals.Add((Stopwatch.GetElapsedTime(origin, start).TotalMilliseconds, elapsedMs, firstRenewal));
+                    firstRenewal = false;
                     if (active.Value is { } trace)
                     {
                         active.Value = null;
                         trace.Finish(origin, elapsedMs);
                         traces.Add(trace);
                     }
-                }, stagger));
+                }, spreadMs > 0));
                 if (i < hostCount && Environment.GetEnvironmentVariable("FLYWHEEL_SKIP_MAINTENANCE") != "1")
                     background.Add(Loop(TimeSpan.FromMilliseconds(500), token => host.Maintain(20, token)));
             }
@@ -149,12 +153,15 @@ public static class RedisContentionBenchmark
             await Task.WhenAll(background);
             Array.Sort(claimTimes);
             double[] all = renewals.Select(r => r.DurationMs).Order().ToArray();
+            double[] repeats = renewals.Where(r => !r.First).Select(r => r.DurationMs).Order().ToArray();
             double[] steady = renewals.Where(r => r.StartMs >= 1000).Select(r => r.DurationMs).Order().ToArray();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                StaggeredRenewals = stagger, ClaimP99Ms = Percentile(claimTimes, .99), ClaimMaxMs = claimTimes[^1], CompletionTimes = completionTimes,
+                RenewalIntervalMs = intervalMs, RenewalSpreadMs = spreadMs, StaggeredRenewals = spreadMs > 0,
+                ClaimP99Ms = Percentile(claimTimes, .99), ClaimMaxMs = claimTimes[^1], CompletionTimes = completionTimes,
                 StaleClaims = staleClaims, Hosts = stores.Length, LeasesPerHost = perHost, SchemaOrVersionRetries = schemaOrVersionRetries,
                 RenewalsOverTwoCommands = profile ? traces.Count(t => t.Commands > 2) : (int?)null,
+                BatchWaitP99Ms = Percentile(traces.Where(t => t.BatchWaitMs.HasValue).Select(t => t.BatchWaitMs.GetValueOrDefault()).Order().ToArray(), .99),
                 MaxRenewalCommands = traces.Max(t => (int?)t.Commands),
                 MaxGateMs = traces.Max(t => (double?)t.GateMs), MaxBatchWaitMs = traces.Max(t => t.BatchWaitMs),
                 RenewalProfile = traces.OrderByDescending(t => t.TotalMs).Take(8), Completed = operations.Count, Seconds = elapsed,
@@ -165,6 +172,8 @@ public static class RedisContentionBenchmark
                 RenewalP99Milliseconds = Percentile(all, .99),
                 RenewalP999Milliseconds = Percentile(all, .999),
                 AfterFirstSecond = new { Count = steady.Length, P99Ms = Percentile(steady, .99), P999Ms = Percentile(steady, .999) },
+                RepeatRenewals = new { Count = repeats.Length, P99Ms = Percentile(repeats, .99), MaxMs = Percentile(repeats, 1) },
+                RepeatSamples = worker ? repeats : null,
                 Samples = worker ? all : null, SteadySamples = worker ? steady : null,
                 RenewalP95Milliseconds = Percentile(all, .95), RenewalMaxMilliseconds = Percentile(all, 1)
             }, new JsonSerializerOptions { WriteIndented = true }));
@@ -181,7 +190,7 @@ public static class RedisContentionBenchmark
         }
         async Task Loop(TimeSpan interval, Func<CancellationToken, Task> action, bool advanceFirst = false)
         {
-            TimeSpan first = advanceFirst ? interval - TimeSpan.FromTicks(Random.Shared.NextInt64(interval.Ticks / 4 + 1)) : interval;
+            TimeSpan first = advanceFirst ? interval - TimeSpan.FromTicks(Random.Shared.Next(spreadMs * (int)TimeSpan.TicksPerMillisecond + 1)) : interval;
             using var timer = new PeriodicTimer(first);
             try
             {
@@ -197,6 +206,14 @@ public static class RedisContentionBenchmark
             }
             catch (OperationCanceledException) when (backgroundStop.IsCancellationRequested) { }
         }
+    }
+
+    private static int Setting(string name, int fallback, int minimum, int maximum)
+    {
+        if (Environment.GetEnvironmentVariable(name) is not { } raw) return fallback;
+        if (!int.TryParse(raw, out int value) || value < minimum || value > maximum)
+            throw new ArgumentOutOfRangeException(name, raw, $"Expected an integer from {minimum} through {maximum}.");
+        return value;
     }
 
     internal static async Task Cleanup(ConnectionMultiplexer connection, string ns)
