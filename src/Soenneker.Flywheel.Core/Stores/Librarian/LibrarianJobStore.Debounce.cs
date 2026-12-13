@@ -41,7 +41,7 @@ public abstract partial class LibrarianJobStore
                     var cancelled = old with { CancelRequested = true };
                     if (old.State != JobState.Running)
                         cancelled = cancelled with { State = JobState.Cancelled, Version = old.Version + 1 };
-                    await Save(cancelled, now);
+                    await Save(cancelled, now, old);
                     await AdvanceChain(cancelled, now);
                 }
                 await Insert(job, (long)request.Delay.TotalMilliseconds, now);

@@ -53,12 +53,12 @@ public abstract partial class LibrarianJobStore
         {
             if (parent.State == JobState.Succeeded)
             {
-                await Save(next with { State = JobState.Scheduled, DueAt = now + next.DelayAfterParent }, now);
+                await Save(next with { State = JobState.Scheduled, DueAt = now + next.DelayAfterParent }, now, next);
                 return;
             }
             var cancelled = next with { State = JobState.Cancelled, CancelRequested = true, DependencySkipped = true, Version = next.Version + 1,
                 Error = "Predecessor did not succeed." };
-            await Save(cancelled, now);
+            await Save(cancelled, now, next);
             await AdvanceWorkflow(cancelled, now);
             nextId = next.NextJobId;
         }
@@ -226,7 +226,7 @@ public abstract partial class LibrarianJobStore
                     LastOwner = job.Owner, LastLeaseUntil = job.LeaseUntil,
                     LeaseLossReason = job.LeaseLossReason ?? "The lease deadline passed without a successful renewal. The worker did not record a cause; check its host logs for shutdown, restart, or storage failures.",
                     Version = job.Version + 1, Error = "Lease expired", DueAt = state == JobState.Scheduled ? now + delay : job.DueAt };
-                await Save(recovered, now);
+                await Save(recovered, now, job);
                 await AdvanceChain(recovered, now);
             }
             return expiredLeases.Count;
@@ -279,7 +279,7 @@ public abstract partial class LibrarianJobStore
             foreach (var entry in instanceJobs)
             {
                 JobRecord job = entry.Value;
-                if (job.TargetNodeId is not null && !Terminal(job.State) && await _instanceChecks.GetEntry(job.Id) is null)
+                if (job.TargetNodeId is not null && !Terminal(job.State) && !await _instanceChecks.ContainsKey(job.Id))
                     await _instanceChecks.Set(job.Id, Math.Max(now, job.CreatedAt + (long)InstanceGracePeriod.TotalMilliseconds));
             }
             long nextInstanceOffset = instanceJobs.Count < batchSize ? 0 : (long)instanceRepairOffset + instanceJobs.Count;
@@ -292,7 +292,7 @@ public abstract partial class LibrarianJobStore
             {
                 if (await _jobs.Get(pending.Key) is { IsSystem: true } job)
                     await Save(job with { State = JobState.Cancelled, CancelRequested = true, Version = job.Version + 1,
-                        Error = "Log archiving has been removed." }, now);
+                        Error = "Log archiving has been removed." }, now, job);
             }
             foreach (var check in instanceChecks)
             {
@@ -311,7 +311,7 @@ public abstract partial class LibrarianJobStore
                 }
                 JobRecord abandoned = job with { State = JobState.DeadLettered, Token = null, Owner = null,
                     LeaseUntil = 0, Version = job.Version + 1, Error = "The target instance is no longer available." };
-                await Save(abandoned, now);
+                await Save(abandoned, now, job);
                 await AdvanceChain(abandoned, now);
             }
             int candidateCount = expiredJobs.Count;
@@ -323,8 +323,8 @@ public abstract partial class LibrarianJobStore
             if (nextRetentionOffset == 0) await _metadata.Remove("retentionOffset");
             else if (nextRetentionOffset != offsets[1]) await _metadata.Set("retentionOffset", nextRetentionOffset);
             foreach (JobRecord job in expiredJobs) await RemoveExpiredJob(job, now);
-            foreach (var bucket in expiredHistory) await _history.Remove(bucket.Key).NoSync();
-            foreach (var rate in await ratesRead) await _rates.Remove(rate.Key).NoSync();
+            foreach (var bucket in expiredHistory) _history.RemoveScannedEntry(bucket.Key);
+            foreach (var rate in await ratesRead) _rates.RemoveScannedEntry(rate.Key);
             foreach (var log in expiredLogs)
                 if (await _logs.Get(log.Key) is { } remaining) await PruneLogPages(log.Key, remaining, now);
             return (Math.Max(candidateCount, Math.Max(expiredLogs.Count, expiredHistory.Count)), continuing);

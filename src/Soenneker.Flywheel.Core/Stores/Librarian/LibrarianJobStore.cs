@@ -101,18 +101,16 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             Description = request.Description, Policy = request.Policy };
     }
 
-    private async Task Save(JobRecord job, long now, JobRecord? previous = null)
+    private async Task Save(JobRecord job, long now, JobRecord? previous)
     {
-        previous ??= await _jobs.Get(job.Id);
         bool transition = previous is null || previous.State != job.State;
-        if (transition && job.State == JobState.Scheduled)
-            job = job with { QueueRank = await _metadata.Get("queueBack") };
-        job = job with { UpdatedAt = now, CompletedAt = Terminal(job.State) ? transition ? now : job.CompletedAt : 0 };
-        if (job.Payload.Length != 0)
+        long rank = transition && job.State == JobState.Scheduled ? await _metadata.Get("queueBack") : job.QueueRank;
+        if (job.Payload.Length != 0) await _payloads.Set(job.Id, job.Payload);
+        job = job with
         {
-            await _payloads.Set(job.Id, job.Payload);
-            job = job with { Payload = "" };
-        }
+            QueueRank = rank, UpdatedAt = now, Payload = "",
+            CompletedAt = Terminal(job.State) ? transition ? now : job.CompletedAt : 0
+        };
         await _jobs.Set(job.Id, job).NoSync();
         if (job.TargetNodeId is not null)
         {
@@ -120,18 +118,19 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             else if (previous is null || Terminal(previous.State))
                 await _instanceChecks.Set(job.Id, now + (long)InstanceGracePeriod.TotalMilliseconds).NoSync();
         }
+        string? partition = PartitionId(job);
         if (job.State == JobState.Scheduled)
         {
-            await _dispatch.Set(job.Id, new DispatchCandidate(job.Id, job.Name, job.ApplicationVersion, job.Policy.Priority.Value, job.DueAt, job.TargetNodeId, PartitionId(job), job.QueueRank)).NoSync();
+            await _dispatch.Set(job.Id, new DispatchCandidate(job.Id, job.Name, job.ApplicationVersion, job.Policy.Priority.Value, job.DueAt, job.TargetNodeId, partition, job.QueueRank)).NoSync();
             if (transition && SupportsDocumentSnapshots) ObserveScheduledDocument(_dispatch.Id(job.Id));
         }
         else if (previous?.State == JobState.Scheduled) await _dispatch.Remove(job.Id).NoSync();
         if (job.State == JobState.Running)
-            await _running.Set(job.Id, new RunningEntry(job.Name, job.LeaseUntil, PartitionId(job))).NoSync();
+            await _running.Set(job.Id, new RunningEntry(job.Name, job.LeaseUntil, partition)).NoSync();
         else if (previous?.State == JobState.Running) await _running.Remove(job.Id).NoSync();
-        if (PartitionId(job) is { } partitionId)
+        if (partition is { } partitionId)
         {
-            if (job.State == JobState.Scheduled && await _partitionTurns.GetEntry(partitionId) is null)
+            if (job.State == JobState.Scheduled && !await _partitionTurns.ContainsKey(partitionId))
                 await _partitionTurns.Set(partitionId, 0).NoSync();
             else if (Terminal(job.State) && !await _dispatch.Any("partitionId", partitionId) &&
                      !await _running.Any("partitionId", partitionId))
@@ -147,7 +146,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
 
     private async Task<string> Insert(JobRecord job, long delay, long now)
     {
-        await Save(job with { CreatedAt = now, DueAt = job.State == JobState.Waiting ? 0 : now + delay }, now);
+        JobRecord? previous = await _jobs.Get(job.Id);
+        await Save(job with { CreatedAt = now, DueAt = job.State == JobState.Waiting ? 0 : now + delay }, now, previous);
         return job.Id;
     }
 

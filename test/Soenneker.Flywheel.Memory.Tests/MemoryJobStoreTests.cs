@@ -193,6 +193,21 @@ public sealed class MemoryJobStoreTests
     }
 
     [Test]
+    public async Task DelayedHeadDoesNotHideDueWorkAcrossPages(CancellationToken cancellationToken)
+    {
+        var clock = new Clock();
+        await using var store = new MemoryJobStore(new FlywheelMemoryOptions(), clock);
+        var future = Request("later", TimeSpan.FromMinutes(5), policy: new JobPolicy { Priority = JobPriority.Critical });
+        for (int i = 0; i < 65; i++) await store.Enqueue(future, cancellationToken: cancellationToken);
+        TimeSpan duration = TimeSpan.FromMinutes(1);
+        Check(await store.Claim("worker", duration, cancellationToken) is null, "Claimed a future job.");
+        string ready = await store.Enqueue(Request("ready"), cancellationToken: cancellationToken);
+        Check((await store.Claim("worker", duration, cancellationToken))?.Job.Id == ready, "Skipped work after a delayed page.");
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Check((await store.Claim("worker", duration, cancellationToken))?.Job.Name == "later", "Missed the exact due time.");
+    }
+
+    [Test]
     public async ValueTask PriorityDelayVersionsAndLimitsControlDispatch(CancellationToken cancellationToken)
     {
         var clock = new Clock();

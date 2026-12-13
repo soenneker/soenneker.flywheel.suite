@@ -67,8 +67,8 @@ public abstract partial class LibrarianJobStore
         int jobOffset = controls.Length + (feed is null ? 0 : 1);
         int extra = jobOffset + jobTables.Length;
         long? transitionAt = null;
-        bool prefetchRank = readTime && jobTables != TerminalFinishTables;
-        bool prefetchCounters = readTime && !UsesAtomicCounters;
+        bool prefetchRank = jobTables == FinishTables || jobTables == InsertTables;
+        bool prefetchCounters = (prefetchRank || jobTables == TerminalFinishTables) && !UsesAtomicCounters;
         int rankIndex = extra + (prefetchCounters ? 2 : 0);
         int length = rankIndex + (prefetchRank ? 1 : 0);
         var containers = new string[length];

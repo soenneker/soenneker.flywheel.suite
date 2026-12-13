@@ -1,5 +1,18 @@
 namespace Soenneker.Flywheel.Core.Stores.Librarian;
 
-internal sealed record RecurringScheduleSummary(RecurringJobSummary Job, long Interval, long? DueAt, string? Cron = null,
-    string TimeZoneId = "UTC", bool IncludeSeconds = false, string? LastExecutionId = null,
-    string? LastExecutionStatus = null, bool Enabled = true, long Revision = 0, bool CoalesceOccurrences = false, long CoalescedOccurrences = 0);
+// Read directly into properties to avoid buffering constructor arguments for every schedule.
+internal sealed class RecurringScheduleSummary
+{
+    public RecurringJobMetadata Job { get; set; } = null!;
+    public long Interval { get; set; }
+    public long? DueAt { get; set; }
+    public string? Cron { get; set; }
+    public string TimeZoneId { get; set; } = "UTC";
+    public bool IncludeSeconds { get; set; }
+    public string? LastExecutionId { get; set; }
+    public string? LastExecutionStatus { get; set; }
+    public bool Enabled { get; set; } = true;
+    public long Revision { get; set; }
+    public bool CoalesceOccurrences { get; set; }
+    public long CoalescedOccurrences { get; set; }
+}

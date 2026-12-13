@@ -12,7 +12,7 @@ namespace Soenneker.Flywheel.Memory.Tests;
 
 public sealed class LibrarianInteropTests
 {
-    private sealed class Store(ILibrarianDatabase database) : LibrarianJobStore(database);
+    private sealed class Store(ILibrarianDatabase database, TimeProvider? clock = null) : LibrarianJobStore(database, timeProvider: clock);
 
     public class ContainerProxy : DispatchProxy
     {
@@ -95,6 +95,25 @@ public sealed class LibrarianInteropTests
         Check(database.Calls.GetValueOrDefault("flywheel.jobs/CountRangeByIndex") == 1 &&
             database.Calls.GetValueOrDefault("flywheel.jobs/FindByIndex") == 0 &&
             database.Calls.GetValueOrDefault("flywheel.jobs/GetAllItems") == 0, "Sampling materialized job payloads.");
+    }
+
+    [Test]
+    public async Task Sampling_prunes_expired_rows_without_reading_them_again(CancellationToken cancellationToken)
+    {
+        var clock = new PartitionTestClock();
+        await using var database = new Database();
+        await using var store = new Store(database, clock);
+        await store.Enqueue(Request(), cancellationToken: cancellationToken);
+        await store.SampleLiveActivity(cancellationToken);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        database.Calls.Clear();
+        await store.SampleLiveActivity(cancellationToken);
+        Check(database.Calls.GetValueOrDefault("flywheel.live/GetItem") == 0 &&
+            database.Calls.GetValueOrDefault("flywheel.samples/GetItem") == 1, "Pruning reread expired rows.");
+        var live = await database.Inner.GetContainer("flywheel.live", cancellationToken);
+        var samples = await database.Inner.GetContainer("flywheel.samples", cancellationToken);
+        Check(await live.CountItems(cancellationToken) == 0 && await samples.CountItems(cancellationToken) == 1,
+            "Pruning should leave just the current sample.");
     }
 
     [Test]

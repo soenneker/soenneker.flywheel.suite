@@ -148,7 +148,13 @@ public abstract partial class LibrarianJobStore
                 bool groupComplete = false;
                 while (!groupComplete)
                 {
-                    var page = await _dispatch.Range("value.order", minimum: "", skip: offset, take: 64);
+                    // Most claims admit the head. Read more only for filtering or partition fairness.
+                    int take = offset == 0 ? 1 : 64;
+                    var page = await _dispatch.Range("value.order", minimum: "", skip: offset, take: take);
+                    // A future head can precede due work at a lower priority or rank.
+                    // Check the due-time index before walking an entirely delayed backlog.
+                    if (offset == 0 && pending > 1 && page.Count != 0 && page[0].Value.DueAt > now &&
+                        await _dispatch.CountRange("value.dueAt", maximum: now) == 0) yield break;
                     foreach (var entry in page)
                     {
                         DispatchCandidate candidate = entry.Value;
@@ -160,8 +166,13 @@ public abstract partial class LibrarianJobStore
                         if (candidate.DueAt > now || candidate.ApplicationVersion is not null && candidate.ApplicationVersion != version ||
                             candidate.TargetNodeId is not null && candidate.TargetNodeId != owner || jobNames is not null && !jobNames.Contains(candidate.Name) ||
                             blocked.Contains(candidate.Name) || candidate.PartitionId is { } p && blockedPartitions.Contains(p)) continue;
+                        if (first is null && candidate.PartitionId is null)
+                        {
+                            // On rejection the caller blocks this method. Resume at the next row.
+                            yield return candidate;
+                            continue;
+                        }
                         first ??= candidate;
-                        if (first.PartitionId is null) { selected = first; groupComplete = true; break; }
                         if (candidate.Name != first.Name || candidate.PartitionId is not { } partition) continue;
                         partitions ??= new HashSet<string>(StringComparer.Ordinal);
                         if (!partitions.Add(partition)) continue;
@@ -169,7 +180,7 @@ public abstract partial class LibrarianJobStore
                         if (turn < bestTurn) { selected = candidate; bestTurn = turn; }
                         if (turn == 0) { groupComplete = true; break; }
                     }
-                    if (page.Count < 64) break;
+                    if (page.Count < take || offset + page.Count >= pending) break;
                     offset += page.Count;
                 }
                 if (selected is null) yield break;

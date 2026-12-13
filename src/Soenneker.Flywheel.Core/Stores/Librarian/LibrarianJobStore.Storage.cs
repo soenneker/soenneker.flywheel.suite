@@ -143,14 +143,16 @@ public abstract partial class LibrarianJobStore
             {
                 string[] controls = pointReadsOnly ? FormatId : controlIds ?? _controlIds;
                 Session.FeedKey = publishChanges && jobTables != NodeTable ? FeedKeys[Shard(jobId)] : null;
-                bool readTime = jobTables == FinishTables || jobTables == TerminalFinishTables || jobTables == InsertTables;
-                (controlValues, sampledAt) = await ReadJobDocuments(controls, jobTables, jobId, readTime, Session.FeedKey, ct).NoSync();
+                (controlValues, sampledAt) = await ReadJobDocuments(controls, jobTables, jobId, needsTime, Session.FeedKey, ct).NoSync();
             }
             else if (!pointReadsOnly && controlValues is null)
                 controlValues = await ReadControls(control, controlIds ?? _controlIds, ct).NoSync();
             if (claim.HasValue)
             {
-                _jobs.TrackScan();
+                // A ranked Redis snapshot already verified the scheduled count. Every
+                // queue mutation changes dispatch, and point reads fence the selected job.
+                // Unrelated completions and renewals need not invalidate this claim.
+                if (!SupportsIndexedRowGuards || claim.Value.Head is null) _jobs.TrackScan();
                 _dispatch.TrackScan();
             }
             Session.LifecycleRevision = !pointReadsOnly && (controlIds is null || controlIds[1] == "revision") ? controlValues?[1] : null;
@@ -180,9 +182,7 @@ public abstract partial class LibrarianJobStore
             }
             if (SupportsIndexedRowGuards && claim?.Head is not null && writeCount != 0)
             {
-                // The scan revisions still protect queue ordering. The observed rows also
-                // let Redis verify their index deltas directly in the commit script.
-                _jobs.AddScannedWriteConditions(conditions);
+                // Keep the dispatch revision for ordering and the row for its index delta.
                 _dispatch.AddScannedWriteConditions(conditions);
             }
             conditions.Add(new LibrarianCondition(Control, "format", format));

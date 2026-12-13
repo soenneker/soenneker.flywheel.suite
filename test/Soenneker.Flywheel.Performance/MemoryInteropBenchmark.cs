@@ -28,6 +28,12 @@ internal static class MemoryInteropBenchmark
             if (await store.Renew(lease, TimeSpan.FromMinutes(10)) != LeaseStatus.Renewed) throw new Exception("Lease lost.");
         });
         await Measure("Sample-1000-jobs", async () => { clock.Advance(); await store.SampleLiveActivity(default); });
+        await Measure("ClaimInterrupt-1000-jobs", async () =>
+        {
+            clock.Advance();
+            JobLease claimed = await store.Claim("worker", TimeSpan.FromMinutes(10)) ?? throw new Exception("Missing job.");
+            if (!await store.Interrupt(claimed, "retry")) throw new Exception("Lease lost.");
+        });
         for (int i = 0; i < 50; i++)
         {
             await store.AddRecurring("schedule-" + i, Request(), TimeSpan.FromHours(1));
@@ -36,6 +42,15 @@ internal static class MemoryInteropBenchmark
         await Measure("ListRecurring-50", async () =>
         {
             if ((await store.ListRecurring()).Count != 50) throw new Exception("Missing schedules.");
+        });
+
+        await using var delayed = new MemoryJobStore(new FlywheelMemoryOptions(), clock);
+        var future = Request() with { Delay = TimeSpan.FromHours(1) };
+        for (int i = 0; i < 1000; i++) await delayed.Enqueue(future);
+        await Measure("Claim-1000-future-jobs", async () =>
+        {
+            clock.Advance();
+            if (await delayed.Claim("worker", TimeSpan.FromMinutes(10)) is not null) throw new Exception("Claimed early.");
         });
     }
 

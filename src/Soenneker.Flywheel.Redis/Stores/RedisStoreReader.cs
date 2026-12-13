@@ -74,14 +74,14 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         return {pending, ordered, revisions, redis.call('GET', KEYS[#KEYS-1]), members}
         """;
 
-    private const string ReadHeadScript = """
+    private const string ReadHeadScript = PrimaryTime + "\n" + """
         if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return false end
         local rows = {}
         for i = 2, #KEYS do
             rows[i-1] = redis.call('HGET', KEYS[i], 'json')
             if rows[i-1] == false then return false end
         end
-        return rows
+        return {rows, primaryTime()}
         """;
 
     private static readonly RedisValue[] Bounds = CreateBounds();
@@ -103,7 +103,7 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
     internal RedisLibrarianDatabase Database => _source.Value;
     internal bool ReadsFrom(RedisLibrarianDatabase source) => _source.IsValueCreated && ReferenceEquals(_source.Value, source);
 
-    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token)
+    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token, bool retryStale = true)
     {
         RedisKey[] template = _keys ??= CreateKeys();
         string documentPrefix = _dispatchDocuments ??= _prefix + "flywheel.dispatch:document:";
@@ -148,9 +148,13 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             headKeys[0] = keys[^2];
             for (int i = 0; i < count; i++) headKeys[i + 1] = documentPrefix + ids[i];
             RedisResult rows = await store.ScriptEvaluateAsync(ReadHeadScript, headKeys, [(string?)parts[3] ?? ""]).WaitAsync(token).ConfigureAwait(false);
-            if (rows.IsNull) return null;
-            head = (string[])rows!;
+            // Another host changed the queue between the two scripts. Retry the compact
+            // snapshot once before falling back to the general indexed query.
+            if (rows.IsNull) return retryStale ? await Read(controlIds, token, false).ConfigureAwait(false) : null;
+            var result = (RedisResult[])rows!;
+            head = (string[])result[0]!;
             _expectedHead = ids.Length > 1 ? ids[1] : null;
+            return (pending, true, revisions, head, result[1].IsNull ? null : (long)result[1]);
         }
         return (pending, ordered < 0 ? null : ordered == 1, revisions, head, null);
     }

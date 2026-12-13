@@ -82,11 +82,11 @@ public abstract partial class LibrarianJobStore
         long through = LiveThrough(now);
         if (live)
         {
-            foreach (var entry in await _live.Range("key", maximum: through, take: take)) await _live.Remove(entry.Key).NoSync();
+            foreach (var entry in await _live.Range("key", maximum: through, take: take)) _live.RemoveScannedEntry(entry.Key);
         }
         if (samples)
         {
-            foreach (var entry in await _samples.Range("key", maximum: through, take: take)) await _samples.Remove(entry.Key).NoSync();
+            foreach (var entry in await _samples.Range("key", maximum: through, take: take)) _samples.RemoveScannedEntry(entry.Key);
         }
     }
 

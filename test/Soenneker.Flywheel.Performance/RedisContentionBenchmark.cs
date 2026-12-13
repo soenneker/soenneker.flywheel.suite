@@ -58,6 +58,8 @@ public static class RedisContentionBenchmark
                 }));
                 background.Add(Loop(TimeSpan.FromMilliseconds(500), token => host.Maintain(20, token)));
             }
+            long requests = connection.OperationCount;
+            long allocated = GC.GetTotalAllocatedBytes(true);
             long started = Stopwatch.GetTimestamp();
             await Task.WhenAll(stores.Select(async (host, index) =>
             {
@@ -73,11 +75,14 @@ public static class RedisContentionBenchmark
                 }
             }));
             double elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+            allocated = GC.GetTotalAllocatedBytes(true) - allocated;
+            requests = connection.OperationCount - requests;
             await backgroundStop.CancelAsync();
             await Task.WhenAll(background);
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 Hosts = stores.Length, Completed = operations.Count, Seconds = elapsed,
+                BytesPerJob = allocated / operations.Count, ClientOperationsPerJob = (double)requests / operations.Count,
                 JobsPerSecond = operations.Count / elapsed, Conflicts = conflicts, Timeouts = timeouts,
                 CycleP95Milliseconds = Percentile(operations, .95), RenewalCount = renewals.Count,
                 RenewalP95Milliseconds = Percentile(renewals, .95), RenewalMaxMilliseconds = Percentile(renewals, 1)

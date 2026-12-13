@@ -157,12 +157,12 @@ public abstract partial class LibrarianJobStore
                     };
                 }
                 if (matched)
-                    await Save(child with { State = JobState.Scheduled, DueAt = checked(now + child.DelayAfterParent) }, now);
+                    await Save(child with { State = JobState.Scheduled, DueAt = checked(now + child.DelayAfterParent) }, now, child);
                 else
                 {
                     var skipped = child with { State = JobState.Cancelled, DependencySkipped = true,
                         CancelRequested = true, Version = child.Version + 1, Error = "Continuation condition was not met." };
-                    await Save(skipped, now);
+                    await Save(skipped, now, child);
                     queue.Enqueue(skipped);
                 }
             }

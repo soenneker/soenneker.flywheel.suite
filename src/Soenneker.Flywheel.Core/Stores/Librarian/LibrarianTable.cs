@@ -170,7 +170,7 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         string? scheduled = value is JobRecord { State: var state } pending && state == JobState.Scheduled ? SortKey(pending.DueAt, pending.Id) : null;
         long? completedAt = value is JobRecord completed && (completed.State == JobState.Succeeded || completed.State == JobState.Cancelled || completed.State == JobState.DeadLettered)
             ? completed.CompletedAt : null;
-        string serialized = JsonUtil.Serialize(new LibrarianEntry<TKey, TValue>(key, value, order, scheduled, CompletedAt: completedAt, Active: active, BoardOrder: value is JobRecord board ? (board.State == JobState.Running ? "0" : "1") + order : null), LibraryJsonContext.Get<LibrarianEntry<TKey, TValue>>())!;
+        string serialized = JsonUtil.Serialize(new LibrarianEntry<TKey, TValue>(key, value, order, scheduled, completedAt, active, value is JobRecord board ? (board.State == JobState.Running ? "0" : "1") + order : null), LibraryJsonContext.Get<LibrarianEntry<TKey, TValue>>())!;
         if (await Read(id).NoSync() != serialized)
         {
             if (_reads.TryGetValue(id, out string? original) && original == serialized) _writes.Remove(id);
