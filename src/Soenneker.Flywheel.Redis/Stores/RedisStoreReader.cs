@@ -282,6 +282,24 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         return result.IsNull ? null : (string?[])result!;
     }
 
+    // A renewal always needs the same three fields. Keep the primary clock and both
+    // ownership rows in one snapshot without building a general document request.
+    private const string RenewalScript = PrimaryTime + "\n" + $$"""
+        return {primaryTime(), {redis.call('HGET', KEYS[1], '{{FormatField}}'),
+            redis.call('HGET', KEYS[2], 'json'), redis.call('HGET', KEYS[3], 'json')} }
+        """;
+
+    internal async ValueTask<(string?[] Values, long? Timestamp)> Renewal(string id, CancellationToken token)
+    {
+        IDatabase store = await database(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        string key = RedisIndexValue.KeySegment(id.ToUpperInvariant());
+        RedisKey[] keys = [PackedKey, _prefix + "flywheel.jobs:document:" + key, _prefix + "flywheel.running:document:" + key];
+        var result = (RedisResult[])(await store.ScriptEvaluateAsync(RenewalScript, keys, flags: CommandFlags.DemandMaster)
+            .WaitAsync(token).ConfigureAwait(false))!;
+        return ((string?[])result[1]!, result[0].IsNull ? null : (long)result[0]);
+    }
+
     private const string ReadDocumentsScript = ReadDocumentFields + "\nreturn result";
     private const string ReadTimedDocumentsScript = PrimaryTime + "\n" + ReadDocumentFields + "\nreturn {primaryTime(), result}";
 

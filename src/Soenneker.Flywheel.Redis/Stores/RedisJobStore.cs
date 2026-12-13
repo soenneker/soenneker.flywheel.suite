@@ -78,6 +78,9 @@ public sealed class RedisJobStore : LibrarianJobStore
     protected override ValueTask<(string?[] Values, long? Timestamp)> ReadTimedDocuments(string[] containers, string[] ids, CancellationToken token) =>
         _reader!.TimedDocuments(containers, ids, token);
 
+    protected override ValueTask<(string?[] Values, long? Timestamp)> ReadRenewalDocuments(string id, CancellationToken token) =>
+        _reader!.Renewal(id, token);
+
     protected override ValueTask<bool> IsMaintenanceEmpty(CancellationToken token) => _reader!.IsMaintenanceEmpty(token);
 
     protected override ValueTask<(bool Prune, int? Busy)> ReadHeartbeatSample(string node, long now, long nodesThrough,

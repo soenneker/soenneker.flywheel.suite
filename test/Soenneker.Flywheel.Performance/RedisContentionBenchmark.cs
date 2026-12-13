@@ -25,6 +25,7 @@ public static class RedisContentionBenchmark
         int hostCount = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_BENCHMARK_HOSTS"), out int hosts) ? hosts : 4;
         int perHost = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_LEASES_PER_HOST"), out int leasesPerHost) ? leasesPerHost : 1;
         if (hostCount is < 1 or > 64 || perHost is < 1 or > 256) throw new ArgumentOutOfRangeException();
+        bool stagger = Environment.GetEnvironmentVariable("FLYWHEEL_STAGGER_RENEWALS") == "1";
         bool profile = Environment.GetEnvironmentVariable("FLYWHEEL_PROFILE_RENEWALS") == "1";
         var traces = new ConcurrentBag<RenewalTrace>();
         var active = new AsyncLocal<RenewalTrace?>();
@@ -72,6 +73,8 @@ public static class RedisContentionBenchmark
         listener.Start();
         var renewals = new ConcurrentBag<(double StartMs, double DurationMs)>();
         var operations = new ConcurrentBag<double>();
+        var claimTimes = new double[hostCount * jobsPerHost];
+        var completionTimes = worker ? new double[claimTimes.Length] : null;
         using var backgroundStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var background = new List<Task>();
         try
@@ -108,7 +111,7 @@ public static class RedisContentionBenchmark
                         trace.Finish(origin, elapsedMs);
                         traces.Add(trace);
                     }
-                }));
+                }, stagger));
                 if (i < hostCount && Environment.GetEnvironmentVariable("FLYWHEEL_SKIP_MAINTENANCE") != "1")
                     background.Add(Loop(TimeSpan.FromMilliseconds(500), token => host.Maintain(20, token)));
             }
@@ -122,7 +125,9 @@ public static class RedisContentionBenchmark
                 {
                     long start = Stopwatch.GetTimestamp();
                     string id = await host.Enqueue(new EnqueueRequest("work", "{}", new JobPolicy(), TimeSpan.Zero), ct);
+                    long claimStart = Stopwatch.GetTimestamp();
                     JobLease? lease = await host.Claim(workerPrefix + "worker-" + index, TimeSpan.FromSeconds(30), ct);
+                    claimTimes[index * jobsPerHost + i] = Stopwatch.GetElapsedTime(claimStart).TotalMilliseconds;
                     if (lease is null)
                     {
                         var submitted = await host.Get(id, ct);
@@ -132,6 +137,7 @@ public static class RedisContentionBenchmark
                     }
                     if (!await host.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, ct))
                         throw new InvalidOperationException("Completion lost ownership.");
+                    if (completionTimes is not null) completionTimes[index * jobsPerHost + i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     operations.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 }
             }));
@@ -141,10 +147,12 @@ public static class RedisContentionBenchmark
             requests = connection.OperationCount - requests;
             await backgroundStop.CancelAsync();
             await Task.WhenAll(background);
+            Array.Sort(claimTimes);
             double[] all = renewals.Select(r => r.DurationMs).Order().ToArray();
             double[] steady = renewals.Where(r => r.StartMs >= 1000).Select(r => r.DurationMs).Order().ToArray();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
+                StaggeredRenewals = stagger, ClaimP99Ms = Percentile(claimTimes, .99), ClaimMaxMs = claimTimes[^1], CompletionTimes = completionTimes,
                 StaleClaims = staleClaims, Hosts = stores.Length, LeasesPerHost = perHost, SchemaOrVersionRetries = schemaOrVersionRetries,
                 RenewalsOverTwoCommands = profile ? traces.Count(t => t.Commands > 2) : (int?)null,
                 MaxRenewalCommands = traces.Max(t => (int?)t.Commands),
@@ -171,10 +179,22 @@ public static class RedisContentionBenchmark
                 if (!worker) await Cleanup(connection, ns);
             }
         }
-        async Task Loop(TimeSpan interval, Func<CancellationToken, Task> action)
+        async Task Loop(TimeSpan interval, Func<CancellationToken, Task> action, bool advanceFirst = false)
         {
-            using var timer = new PeriodicTimer(interval);
-            try { while (await timer.WaitForNextTickAsync(backgroundStop.Token)) await action(backgroundStop.Token); }
+            TimeSpan first = advanceFirst ? interval - TimeSpan.FromTicks(Random.Shared.NextInt64(interval.Ticks / 4 + 1)) : interval;
+            using var timer = new PeriodicTimer(first);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(backgroundStop.Token))
+                {
+                    if (advanceFirst)
+                    {
+                        timer.Period = interval;
+                        advanceFirst = false;
+                    }
+                    await action(backgroundStop.Token);
+                }
+            }
             catch (OperationCanceledException) when (backgroundStop.IsCancellationRequested) { }
         }
     }

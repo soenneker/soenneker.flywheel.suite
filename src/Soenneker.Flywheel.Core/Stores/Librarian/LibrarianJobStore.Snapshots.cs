@@ -13,6 +13,9 @@ public abstract partial class LibrarianJobStore
     protected virtual async ValueTask<(string?[] Values, long? Timestamp)> ReadTimedDocuments(string[] containers, string[] ids, CancellationToken token) =>
         (await ReadDocuments(containers, ids, token).NoSync(), null);
 
+    protected virtual ValueTask<(string?[] Values, long? Timestamp)> ReadRenewalDocuments(string id, CancellationToken token) =>
+        ReadTimedDocuments([Control, "flywheel.jobs", "flywheel.running"], ["format", id, id], token);
+
     protected virtual ValueTask<long?> ReadCount(string container, string? path, object? minimum, object? maximum, CancellationToken token) =>
         new(result: null);
 
@@ -64,6 +67,13 @@ public abstract partial class LibrarianJobStore
         bool readTime, string? feed, CancellationToken ct)
     {
         string id = _stringIds.Get(jobId);
+        if (jobTables == RenewalTables && controls == FormatId && feed is null && readTime)
+        {
+            var renewal = await ReadRenewalDocuments(id, ct).NoSync();
+            _jobs.SeedRead(id, renewal.Values[1]);
+            _running.SeedRead(id, renewal.Values[2]);
+            return renewal;
+        }
         int jobOffset = controls.Length + (feed is null ? 0 : 1);
         int extra = jobOffset + jobTables.Length;
         long? transitionAt = null;

@@ -89,10 +89,11 @@ public abstract partial class LibrarianJobStore
                 }
                 if (attempt >= 127) throw new TimeoutException("Flywheel transaction repeatedly conflicted with another worker.");
                 // Release the shared table state and gate so renewals can progress; retries share the operation deadline.
-                // Give the winning claimant time to advance the head. Keep the existing
-                // 10/20/40 ms ceilings and jitter so losing hosts do not retry in lockstep.
+                // After five losses, give the waiting claimant one immediate attempt while
+                // the next head hint may still be current. Always back off between pairs.
                 bool indexedClaim = emptyClaimResult is not null && SupportsIndexedRowGuards;
-                int window = indexedClaim ? 10 << Math.Min(attempt, 2) : 10;
+                if (indexedClaim && attempt >= 4 && (attempt & 1) == 0) continue;
+                int window = indexedClaim && attempt > 0 ? 40 : 10;
                 await Task.Delay(Random.Shared.Next(indexedClaim ? window / 2 : 1, window), deadline.Token).NoSync();
             }
         }

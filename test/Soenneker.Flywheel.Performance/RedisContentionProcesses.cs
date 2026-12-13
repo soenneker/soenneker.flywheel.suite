@@ -49,10 +49,14 @@ internal static class RedisContentionProcesses
             // Pool samples, since averaging per-process percentiles hides outliers.
             var samples = new List<double>();
             var steady = new List<double>();
+            // Equal job quotas hide starvation. Compare progress while all processes are still competing.
+            double firstFinish = reports.Min(r => r["Seconds"]!.GetValue<double>()) * 1000;
             foreach (var report in reports)
             {
                 foreach (var sample in report["Samples"]!.AsArray()) samples.Add(sample!.GetValue<double>());
                 foreach (var sample in report["SteadySamples"]!.AsArray()) steady.Add(sample!.GetValue<double>());
+                report["CompletedAtFirstFinish"] = report["CompletionTimes"]!.AsArray().Count(t => t!.GetValue<double>() <= firstFinish);
+                report.Remove("CompletionTimes");
                 report.Remove("Samples");
                 report.Remove("SteadySamples");
             }
@@ -61,6 +65,9 @@ internal static class RedisContentionProcesses
             int completed = reports.Sum(r => r["Completed"]!.GetValue<int>());
             Console.WriteLine(JsonSerializer.Serialize(new
             {
+                StaggeredRenewals = reports[0]["StaggeredRenewals"]!.GetValue<bool>(),
+                SlowestWorkerProgress = reports.Min(r => (double)r["CompletedAtFirstFinish"]!.GetValue<int>() / r["Completed"]!.GetValue<int>()),
+                WorstWorkerClaimP99Ms = reports.Max(r => r["ClaimP99Ms"]!.GetValue<double>()),
                 Processes = count, Completed = completed, JobsPerSecond = completed / reports.Max(r => r["Seconds"]!.GetValue<double>()),
                 ClaimConflicts = reports.Sum(r => r["ConflictsByOperation"]!["ClaimCore"]?.GetValue<long>() ?? 0),
                 StaleClaims = reports.Sum(r => r["StaleClaims"]!.GetValue<long>()),

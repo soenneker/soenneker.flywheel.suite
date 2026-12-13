@@ -30,6 +30,25 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask RenewalChecksCurrentFormatBeforeExtendingOwnership(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        await using var database = OpenLibrarian(db, ns);
+        string id = await store.Enqueue(Request(), ct);
+        JobLease lease = (await store.Claim("worker", TimeSpan.FromSeconds(30), ct))!;
+        await ExecuteTestBatch(database, new([new("flywheel.control", "format", "99")]));
+        try
+        {
+            await store.Renew(lease, TimeSpan.FromMinutes(1), ct);
+            throw new Exception("Renewal accepted an unsupported storage format.");
+        }
+        catch (System.IO.InvalidDataException ex) when (ex.Message.Contains("format", StringComparison.Ordinal)) { }
+
+        await ExecuteTestBatch(database, new([new("flywheel.control", "format", "5")]));
+        Check((await store.Get(id, ct))!.LeaseUntil == lease.Job.LeaseUntil, "Rejected renewal changed lease expiry.");
+        Check(await store.Renew(lease, TimeSpan.FromMinutes(1), ct) == LeaseStatus.Renewed, "Renewal failed after restoring format.");
+    }));
+
+    [Test]
     public ValueTask RenewalCannotOverwriteCancellationOrCompletionAcrossHosts(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
     {
         await using var other = new RedisJobStore(_ => Task.FromResult(db), ns);

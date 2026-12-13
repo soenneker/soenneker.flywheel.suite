@@ -161,10 +161,15 @@ public sealed class JobExecutor(IJobStore store, IServiceScopeFactory scopes, IE
         {
             try
             {
+                // Spread leases claimed together across timer ticks. Only advance the first
+                // renewal, keeping subsequent intervals and the confirmed lease budget intact.
+                TimeSpan interval = options.LeaseDuration / 3;
+                int spreadTicks = (int)Math.Min(interval.Ticks / 4, 250 * TimeSpan.TicksPerMillisecond);
+                TimeSpan next = interval - TimeSpan.FromTicks(Random.Shared.Next(spreadTicks + 1));
                 while (true)
                 {
-                    var interval = options.LeaseDuration / 3;
-                    TimeSpan delay = interval - Stopwatch.GetElapsedTime(confirmedAt);
+                    TimeSpan delay = next - Stopwatch.GetElapsedTime(confirmedAt);
+                    next = interval;
                     if (delay > TimeSpan.Zero) await Task.Delay(delay, renewal.Token);
                     LeaseStatus status;
                     Task<LeaseStatus>? pending = null;
