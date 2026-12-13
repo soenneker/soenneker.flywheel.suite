@@ -14,6 +14,7 @@ internal static class FlywheelStorageMetrics
     internal static readonly Counter<long> Rejections = Meter.CreateCounter<long>("flywheel.storage.rejections");
     internal static readonly Counter<long> DroppedLogs = Meter.CreateCounter<long>("flywheel.logs.dropped");
     internal static readonly Counter<long> FailedFlushes = Meter.CreateCounter<long>("flywheel.logs.flush_failures");
+    internal static readonly Counter<long> StaleClaims = Meter.CreateCounter<long>("flywheel.storage.stale_claims", description: "Queue selections invalidated before reading the claim documents.");
     internal static readonly Counter<long> Conflicts = Meter.CreateCounter<long>("flywheel.storage.conflicts", description: "Optimistic transactions retried after a conflicting write.");
     internal static readonly Counter<long> Timeouts = Meter.CreateCounter<long>("flywheel.storage.timeouts", description: "Storage operations that exceeded their deadline.");
 }

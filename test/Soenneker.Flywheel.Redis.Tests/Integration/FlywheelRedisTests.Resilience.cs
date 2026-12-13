@@ -152,6 +152,35 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask WarmClaimRejectsAPriorityChangeBetweenSelectionAndCommit(CancellationToken ct) => new(WithStore(async (writer, db, ns) =>
+    {
+        IDatabase wrapped = DispatchProxy.Create<IDatabase, ContendedDatabase>();
+        var proxy = (ContendedDatabase)wrapped;
+        proxy.Inner = db;
+        await using var reader = new RedisJobStore(_ => Task.FromResult(wrapped), ns);
+        var duration = TimeSpan.FromMinutes(1);
+        var request = Request() with { Name = "process-日本語" };
+        await writer.Enqueue(request, ct);
+        Check(await reader.Claim("warm", duration, ct) is not null, "Could not warm claim selection.");
+        string original = await reader.Enqueue(request with { Payload = "123" }, ct);
+        string? urgent = null;
+        proxy.AfterRange = async () =>
+        {
+            proxy.AfterRange = null;
+            urgent = await writer.Enqueue(request with
+            {
+                Payload = "456", Policy = new JobPolicy { Priority = JobPriority.Critical }
+            }, ct);
+        };
+        JobLease? first = await reader.Claim("race", duration, ct);
+        Check(urgent is not null && first?.Job.Id == urgent && first.Job.Payload == "456",
+            "The stale selection bypassed priority or attached the wrong payload.");
+        JobLease? second = await reader.Claim("next", duration, ct);
+        Check(second?.Job.Id == original && second.Job.Payload == "123", "The original job was lost or corrupted.");
+        Check(await writer.Claim("empty", duration, ct) is null, "A job was claimed twice.");
+    }));
+
+    [Test]
     public ValueTask ContinuousEnqueuesCannotHoldTheClaimGatePastTheRenewalDeadline(CancellationToken cancellationToken) => new ValueTask(WithStore(async (writer, db, ns) =>
     {
         IDatabase wrapped = DispatchProxy.Create<IDatabase, ContendedDatabase>();

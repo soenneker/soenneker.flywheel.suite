@@ -89,10 +89,11 @@ public abstract partial class LibrarianJobStore
                 }
                 if (attempt >= 127) throw new TimeoutException("Flywheel transaction repeatedly conflicted with another worker.");
                 // Release the shared table state and gate so renewals can progress; retries share the operation deadline.
-                // Spread repeated collisions on the same indexed queue head across timer ticks.
-                // The first retry keeps the usual jitter. Cap subsequent windows at 40 ms.
-                int window = emptyClaimResult is not null && SupportsIndexedRowGuards ? 10 << Math.Min(attempt, 2) : 10;
-                await Task.Delay(Random.Shared.Next(1, window), deadline.Token).NoSync();
+                // Give the winning claimant time to advance the head. Keep the existing
+                // 10/20/40 ms ceilings and jitter so losing hosts do not retry in lockstep.
+                bool indexedClaim = emptyClaimResult is not null && SupportsIndexedRowGuards;
+                int window = indexedClaim ? 10 << Math.Min(attempt, 2) : 10;
+                await Task.Delay(Random.Shared.Next(indexedClaim ? window / 2 : 1, window), deadline.Token).NoSync();
             }
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
@@ -257,6 +258,7 @@ public abstract partial class LibrarianJobStore
             Session.FeedValue = null;
             Session.Activity = null;
             Session.ClaimHead = null;
+            Session.ClaimDocuments = null;
             Session.DispatchRevision = null;
             Session.RetryClaim = false;
             Session.Token = default;

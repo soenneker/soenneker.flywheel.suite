@@ -16,7 +16,28 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         end
         """;
 
-    private const string Script = PrimaryTime + "\n" + $$"""
+    // Fetch a familiar, due, unpartitioned head in the same read as its dispatch row.
+    // The consumer verifies all three addresses and applies the usual policy and write guards.
+    private const string ClaimRows = """
+        local function claimRows(row, method, now, control, k)
+            if not now or not method or method == "" then return false end
+            local ok, entry = pcall(cjson.decode, row)
+            if not ok or type(entry) ~= "table" or type(entry.value) ~= "table" then return false end
+            local v = entry.value
+            if v.name ~= method or type(v.dueAt) ~= "number" or v.dueAt > now or
+                v.partitionId or v.targetNodeId or v.applicationVersion then return false end
+            local id = entry.key
+            if type(id) ~= "string" or #id ~= 32 or not string.match(id, "^%x+$") then return false end
+            -- Only the low four bits of the FNV hash select the feed shard.
+            local shard = 5
+            for i = 1, #id do shard = bit.band(bit.bxor(shard, string.byte(id, i)) * 3, 15) end
+            return {shard, {redis.call("HGET", KEYS[k], "json"), redis.call("HGET", KEYS[k+1], "json"),
+                redis.call("HGET", KEYS[k+2], "json"), redis.call("HGET", control, "FEED-" .. shard),
+                redis.call("HGET", KEYS[k+3], "json")}}
+        end
+        """;
+
+    private const string Script = PrimaryTime + "\n" + ClaimRows + "\n" + $$"""
         -- All supported writes, clears and index builds change the container version
         -- atomically. An empty-queue proof survives only while both versions match.
         if ARGV[6] ~= '-' then
@@ -34,7 +55,7 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         local pending = redis.call('SCARD', KEYS[1])
         local revisions, format
         if pending > 0 then
-            revisions = redis.call('HMGET', KEYS[7], unpack(ARGV, 8))
+            revisions = redis.call('HMGET', KEYS[7], unpack(ARGV, 9))
             format = revisions[1]
         else
             format = redis.call('HGET', KEYS[7], '{{FormatField}}')
@@ -62,30 +83,37 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             if ranked == 0 and redis.call('SISMEMBER', KEYS[5], 'value.order') == 0 then ordered = -1 end
         end
         if ordered ~= 1 then return {pending, ordered, revisions} end
-        local members = redis.call('ZRANGEBYLEX', KEYS[6], ARGV[3], ARGV[4], 'LIMIT', 0, 16)
+        local members = redis.call('ZRANGEBYLEX', KEYS[6], ARGV[3], ARGV[4], 'LIMIT', 0, #KEYS == 14 and 2 or 16)
         local function id(member) return string.sub(member, string.find(member, '!', 1, true) + 1) end
         -- The prior second member is a key hint only. Recheck the live ordering
         -- and read the current document in this same snapshot before using it.
-        if members[1] and ARGV[5] .. id(members[1]) == KEYS[#KEYS] then
-            local row = redis.call('HGET', KEYS[#KEYS], 'json')
-            if row then return {pending, ordered, revisions, members[2] and id(members[2]) or false, row, primaryTime()} end
+        if members[1] and ARGV[5] .. id(members[1]) == KEYS[10] then
+            local row = redis.call('HGET', KEYS[10], 'json')
+            if row then
+                local now = primaryTime()
+                return {pending, ordered, revisions, members[2] and id(members[2]) or false, row, now,
+                    claimRows(row, ARGV[8], now, KEYS[7], 11)}
+            end
         end
         for i, member in ipairs(members) do members[i] = id(member) end
-        return {pending, ordered, revisions, redis.call('GET', KEYS[#KEYS-1]), members}
+        return {pending, ordered, revisions, redis.call('GET', KEYS[9]), members}
         """;
 
-    private const string ReadHeadScript = PrimaryTime + "\n" + """
+    private const string ReadHeadScript = PrimaryTime + "\n" + ClaimRows + "\n" + """
         if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return {} end
         local rows = {}
-        for i = 2, #KEYS do
+        local last = ARGV[2] and 2 or #KEYS
+        for i = 2, last do
             rows[i-1] = redis.call('HGET', KEYS[i], 'json')
             if rows[i-1] == false then return false end
         end
-        return {rows, primaryTime()}
+        local now = primaryTime()
+        return {rows, now, claimRows(rows[1], ARGV[2], now, KEYS[3], 4)}
         """;
 
     private static readonly RedisValue[] Bounds = CreateBounds();
     private RedisValue[]? _claimArgs;
+    private RedisValue[]? _methodArgs;
     private volatile RedisValue[]? _emptyClaimArgs;
     private string? _dispatchDocuments;
     private volatile string? _expectedHead;
@@ -103,21 +131,38 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
     internal RedisLibrarianDatabase Database => _source.Value;
     internal bool ReadsFrom(RedisLibrarianDatabase source) => _source.IsValueCreated && ReferenceEquals(_source.Value, source);
 
-    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token, int retries = 3)
+    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token,
+        string? method, string? policy, Action<string, string, string, string?[]> seed, int retries = 3)
     {
         RedisKey[] template = _keys ??= CreateKeys();
         string documentPrefix = _dispatchDocuments ??= _prefix + "flywheel.dispatch:document:";
         RedisKey[] keys = template;
         int depth = _headDepth;
-        if (depth == 1 && (_expectedHead ?? _lastScheduled) is { } expected)
+        string? expected = depth == 1 ? _expectedHead ?? _lastScheduled : null;
+        bool prefetch = depth == 1 && policy is not null && method is not null;
+        var args = _emptyClaimArgs ?? (_claimArgs ??= [.. Bounds, documentPrefix, "-", "", "", .. controlIds.Select(ControlField)]);
+        if (expected is not null)
         {
-            keys = (RedisKey[])template.Clone();
-            keys[^1] = documentPrefix + expected;
+            keys = new RedisKey[prefetch ? 14 : 10];
+            template.CopyTo(keys, 0);
+            keys[9] = documentPrefix + expected;
+            if (prefetch)
+            {
+                AddClaimKeys(keys, 10, expected, policy!);
+                if (args == _claimArgs && _methodArgs is { } cached && cached[7] == method)
+                    args = cached;
+                else
+                {
+                    var withMethod = (RedisValue[])args.Clone();
+                    withMethod[7] = method!;
+                    if (args == _claimArgs) _methodArgs = withMethod;
+                    args = withMethod;
+                }
+            }
         }
         IDatabase store = await database(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var args = _claimArgs ??= [.. Bounds, documentPrefix, "-", "", .. controlIds.Select(ControlField)];
-        RedisResult response = await store.ScriptEvaluateAsync(Script, keys, _emptyClaimArgs ?? args).WaitAsync(token).ConfigureAwait(false);
+        RedisResult response = await store.ScriptEvaluateAsync(Script, keys, args).WaitAsync(token).ConfigureAwait(false);
         if (response.IsNull) { _emptyClaimArgs = null; return null; }
         var parts = (RedisResult[])response!;
         int pending = (int)parts[0];
@@ -126,6 +171,9 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             var proof = (RedisValue[])args.Clone();
             proof[5] = (string?)parts[1] ?? "";
             proof[6] = (string?)parts[2] ?? "";
+            proof[7] = "";
+            _expectedHead = null;
+            _lastScheduled = null;
             _emptyClaimArgs = proof;
         }
         else if (pending != 0) _emptyClaimArgs = null;
@@ -134,8 +182,9 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         if (pending == 0) return (0, null, [], null, null);
         var revisions = (string?[])parts[2]!;
         int ordered = (int)parts[1];
-        if (parts.Length == 6)
+        if (parts.Length == 7)
         {
+            if (!parts[6].IsNull) Seed(parts[6], expected!, policy!, seed);
             _expectedHead = (string?)parts[3];
             return (pending, true, revisions, [(string)parts[4]!], parts[5].IsNull ? null : (long)parts[5]);
         }
@@ -143,21 +192,43 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         if (ordered == 1)
         {
             string[] ids = (string[])parts[4]!;
+            if (ids.Length == 0) return null;
             int count = Math.Min(depth, ids.Length);
-            var headKeys = new RedisKey[count + 1];
-            headKeys[0] = keys[^2];
+            var headKeys = new RedisKey[prefetch ? 7 : count + 1];
+            headKeys[0] = keys[8];
             for (int i = 0; i < count; i++) headKeys[i + 1] = documentPrefix + ids[i];
-            RedisResult rows = await store.ScriptEvaluateAsync(ReadHeadScript, headKeys, [(string?)parts[3] ?? ""]).WaitAsync(token).ConfigureAwait(false);
+            if (prefetch)
+            {
+                headKeys[2] = PackedKey;
+                AddClaimKeys(headKeys, 3, ids[0], policy!);
+            }
+            RedisValue version = (string?)parts[3] ?? "";
+            RedisResult rows = await store.ScriptEvaluateAsync(ReadHeadScript, headKeys, prefetch ? [version, method!] : [version]).WaitAsync(token).ConfigureAwait(false);
             if (rows.IsNull) return null;
             var result = (RedisResult[])rows!;
             _expectedHead = ids.Length > 1 ? ids[1] : null;
             // Retry only version races. A missing row still uses the general indexed path.
             if (result.Length == 0)
-                return retries > 0 ? await Read(controlIds, token, retries - 1).ConfigureAwait(false) : null;
+                return retries > 0 ? await Read(controlIds, token, method, policy, seed, retries - 1).ConfigureAwait(false) : null;
+            if (!result[2].IsNull) Seed(result[2], ids[0], policy!, seed);
             head = (string[])result[0]!;
             return (pending, true, revisions, head, result[1].IsNull ? null : (long)result[1]);
         }
         return (pending, ordered < 0 ? null : ordered == 1, revisions, head, null);
+    }
+
+    private void AddClaimKeys(RedisKey[] keys, int offset, string normalized, string policy)
+    {
+        keys[offset] = _prefix + "flywheel.jobs:document:" + normalized;
+        keys[offset + 1] = _prefix + "flywheel.running:document:" + normalized;
+        keys[offset + 2] = _prefix + "flywheel.payloads:document:" + normalized;
+        keys[offset + 3] = _prefix + "flywheel.policies:document:" + RedisIndexValue.KeySegment(policy.ToUpperInvariant());
+    }
+
+    private static void Seed(RedisResult result, string id, string policy, Action<string, string, string, string?[]> seed)
+    {
+        var values = (RedisResult[])result!;
+        seed(id, "feed-" + (int)values[0], policy, (string?[])values[1]!);
     }
 
     private RedisKey[] CreateKeys()

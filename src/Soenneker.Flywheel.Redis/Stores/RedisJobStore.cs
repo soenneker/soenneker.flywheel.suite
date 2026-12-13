@@ -13,9 +13,10 @@ namespace Soenneker.Flywheel.Redis;
 public sealed class RedisJobStore : LibrarianJobStore
 {
     private readonly RedisStoreReader? _reader;
+    private Action<string, string, string, string?[]>? _seedClaim;
 
     protected override ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> ReadTimedClaimSnapshot(string[] controlIds, CancellationToken token) =>
-        _reader is null ? base.ReadTimedClaimSnapshot(controlIds, token) : _reader.Read(controlIds, token);
+        _reader is null ? base.ReadTimedClaimSnapshot(controlIds, token) : _reader.Read(controlIds, token, LastClaimMethod, LastClaimPolicyId, _seedClaim ??= SeedClaimDocuments);
 
     protected override ValueTask<LibrarianActivitySnapshot?> ReadActivitySnapshot(string queuedThrough, long liveThrough,
         string? sampleId, string? idleId, string[] controls, CancellationToken token) =>

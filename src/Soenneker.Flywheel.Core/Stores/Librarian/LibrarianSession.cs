@@ -11,6 +11,7 @@ internal sealed class LibrarianSession
     internal int? ClaimPending;
     internal bool? ClaimOrdered;
     internal string[]? ClaimHead;
+    internal (string Id, string Feed, string Policy, string?[] Rows)? ClaimDocuments;
     internal string? DispatchRevision;
     internal bool RetryClaim;
 

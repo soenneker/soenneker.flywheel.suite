@@ -37,7 +37,7 @@ public static class RedisContentionBenchmark
         string ns = "contention-" + (worker ? Guid.Parse((await Console.In.ReadLineAsync(ct))!) : Guid.NewGuid());
         string workerPrefix = worker ? Environment.ProcessId + "-" : "";
         var stores = Enumerable.Range(0, hostCount).Select(_ => new RedisJobStore(_ => Task.FromResult(db), ns)).ToArray();
-        long conflicts = 0, timeouts = 0, schemaOrVersionRetries = 0;
+        long conflicts = 0, timeouts = 0, schemaOrVersionRetries = 0, staleClaims = 0;
         var conflictsByOperation = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, meterListener) =>
@@ -60,6 +60,7 @@ public static class RedisContentionBenchmark
                     if (tag.Key == "operation" && tag.Value is string operation)
                         conflictsByOperation.AddOrUpdate(operation, static (_, count) => count, static (_, prior, count) => prior + count, value);
             }
+            if (instrument.Name == "flywheel.storage.stale_claims") Interlocked.Add(ref staleClaims, value);
             if (instrument.Name == "flywheel.storage.timeouts") Interlocked.Add(ref timeouts, value);
         });
         if (profile) listener.SetMeasurementEventCallback<double>((instrument, value, _, _) =>
@@ -120,9 +121,15 @@ public static class RedisContentionBenchmark
                 for (int i = 0; i < jobsPerHost; i++)
                 {
                     long start = Stopwatch.GetTimestamp();
-                    await host.Enqueue(new EnqueueRequest("work", "{}", new JobPolicy(), TimeSpan.Zero), ct);
-                    JobLease lease = await host.Claim(workerPrefix + "worker-" + index, TimeSpan.FromSeconds(30), ct)
-                        ?? throw new InvalidOperationException("Queued work was not claimable.");
+                    string id = await host.Enqueue(new EnqueueRequest("work", "{}", new JobPolicy(), TimeSpan.Zero), ct);
+                    JobLease? lease = await host.Claim(workerPrefix + "worker-" + index, TimeSpan.FromSeconds(30), ct);
+                    if (lease is null)
+                    {
+                        var submitted = await host.Get(id, ct);
+                        var clock = (RedisResult[])(await db.ExecuteAsync("TIME"))!;
+                        long time = (long)clock[0] * 1000 + (long)clock[1] / 1000;
+                        throw new InvalidOperationException($"Empty claim at cycle {i}. Submitted job state {submitted?.State}, due {submitted?.DueAt}, Redis time {time}.");
+                    }
                     if (!await host.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, ct))
                         throw new InvalidOperationException("Completion lost ownership.");
                     operations.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
@@ -138,7 +145,7 @@ public static class RedisContentionBenchmark
             double[] steady = renewals.Where(r => r.StartMs >= 1000).Select(r => r.DurationMs).Order().ToArray();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                Hosts = stores.Length, LeasesPerHost = perHost, SchemaOrVersionRetries = schemaOrVersionRetries,
+                StaleClaims = staleClaims, Hosts = stores.Length, LeasesPerHost = perHost, SchemaOrVersionRetries = schemaOrVersionRetries,
                 RenewalsOverTwoCommands = profile ? traces.Count(t => t.Commands > 2) : (int?)null,
                 MaxRenewalCommands = traces.Max(t => (int?)t.Commands),
                 MaxGateMs = traces.Max(t => (double?)t.GateMs), MaxBatchWaitMs = traces.Max(t => t.BatchWaitMs),

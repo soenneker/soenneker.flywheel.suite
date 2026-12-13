@@ -19,13 +19,19 @@ public abstract partial class LibrarianJobStore
         string feed = FeedKeys[shard];
         string? policyId = method is null ? null : _stringIds.Get(method);
         string?[] rows;
-        if (UsesAtomicCounters)
+        if (UsesAtomicCounters && Session.ClaimDocuments is { } prefetched &&
+            string.Equals(prefetched.Id, id, StringComparison.OrdinalIgnoreCase) && prefetched.Feed == feed && prefetched.Policy == policyId)
+        {
+            rows = prefetched.Rows;
+        }
+        else if (UsesAtomicCounters)
         {
             var snapshot = await ReadGuardedClaimDocuments(policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, Control]
                     : [_jobs.Name, _running.Name, _payloads.Name, Control, _policies.Name],
                 policyId is null ? [id, id, id, feed] : [id, id, id, feed, policyId], Session.DispatchRevision, ct);
             if (snapshot is null)
             {
+                FlywheelStorageMetrics.StaleClaims.Add(1);
                 Session.RetryClaim = true;
                 return false;
             }
@@ -57,6 +63,13 @@ public abstract partial class LibrarianJobStore
 
     protected virtual void ObserveClaimHeadDepth(int depth) { }
     protected virtual void ObserveScheduledDocument(string documentId) { }
+
+    protected string? LastClaimMethod => _lastAdmittedMethod;
+    protected string? LastClaimPolicyId => _lastAdmittedMethod is { } method ? _stringIds.Get(method) : null;
+
+    // Only the claim attempt that read the ordered head can consume these rows.
+    protected void SeedClaimDocuments(string id, string feed, string policyId, string?[] rows) =>
+        Session.ClaimDocuments = (id, feed, policyId, rows);
 
     private async ValueTask<(bool Method, bool Partition)> ConcurrencyLimits(DispatchCandidate candidate, int? methodMax, int? partitionMax, long now)
     {

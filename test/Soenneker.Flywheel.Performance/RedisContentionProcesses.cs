@@ -62,6 +62,8 @@ internal static class RedisContentionProcesses
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 Processes = count, Completed = completed, JobsPerSecond = completed / reports.Max(r => r["Seconds"]!.GetValue<double>()),
+                ClaimConflicts = reports.Sum(r => r["ConflictsByOperation"]!["ClaimCore"]?.GetValue<long>() ?? 0),
+                StaleClaims = reports.Sum(r => r["StaleClaims"]!.GetValue<long>()),
                 Conflicts = reports.Sum(r => r["Conflicts"]!.GetValue<long>()),
                 Timeouts = reports.Sum(r => r["Timeouts"]!.GetValue<long>()),
                 SchemaOrVersionRetries = reports.Sum(r => r["SchemaOrVersionRetries"]!.GetValue<long>()),
