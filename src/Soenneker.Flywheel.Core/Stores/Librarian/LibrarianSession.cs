@@ -1,3 +1,4 @@
+using Soenneker.Librarian.Abstractions.Transactions;
 using Soenneker.Flywheel.Communication.Dtos;
 using Soenneker.Flywheel.Communication.Responses;
 using Soenneker.Flywheel.Communication.Logging.Dtos;
@@ -10,6 +11,23 @@ internal sealed class LibrarianSession
     internal int? ClaimPending;
     internal bool? ClaimOrdered;
     internal string[]? ClaimHead;
+    internal string? DispatchRevision;
+    internal bool RetryClaim;
+
+    // Each attempt owns its lane exclusively. LibrarianBatch copies the two input lists.
+    internal List<LibrarianWrite> Writes = [];
+    internal List<LibrarianCondition> Conditions = [];
+    internal HashSet<JobChange> Changes = [];
+    internal void ResetBatch()
+    {
+        if (Writes.Capacity > 256) Writes = [];
+        else Writes.Clear();
+        if (Conditions.Capacity > 256) Conditions = [];
+        else Conditions.Clear();
+        if (Changes.Capacity > 256) Changes = [];
+        else Changes.Clear();
+    }
+
     internal string? FeedKey;
     internal string? FeedValue;
     internal LibrarianActivitySnapshot? Activity;
@@ -46,8 +64,9 @@ internal sealed class LibrarianSession
     internal readonly LibrarianTable<string, string[]> Dependents = new("dependents");
     internal readonly LibrarianTable<string, string[]> WorkflowKeys = new("workflowKeys");
 
-    internal LibrarianSession()
+    internal LibrarianSession(bool renewalOnly)
     {
-        Tables = [ManualJobs, Jobs, Dedupe, Versions, Policies, Rates, History, Live, Samples, Logs, LogPages, Nodes, Schedules, Chains, Metadata, Idle, Dispatch, Running, ScheduleExecutions, PartitionTurns, ChainMembership, Debounce, Workflows, Dependents, WorkflowKeys, InstanceChecks, Payloads, Joins];
+        // Point renewals touch only the lease and running index, plus legacy payload migration.
+        Tables = renewalOnly ? [Jobs, Running, Payloads] : [ManualJobs, Jobs, Dedupe, Versions, Policies, Rates, History, Live, Samples, Logs, LogPages, Nodes, Schedules, Chains, Metadata, Idle, Dispatch, Running, ScheduleExecutions, PartitionTurns, ChainMembership, Debounce, Workflows, Dependents, WorkflowKeys, InstanceChecks, Payloads, Joins];
     }
 }

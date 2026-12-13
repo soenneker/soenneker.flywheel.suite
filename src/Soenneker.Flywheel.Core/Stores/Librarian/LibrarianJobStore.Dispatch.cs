@@ -8,7 +8,11 @@ public abstract partial class LibrarianJobStore
     private string? _lastAdmittedMethod;
     private string? _lastAdmittedPool;
 
-    private async ValueTask ReadClaimDocuments(string jobId, long now, CancellationToken ct, string? method = null)
+    // A null result means the queue changed since the ordered snapshot.
+    protected virtual async ValueTask<string?[]?> ReadGuardedClaimDocuments(string[] containers, string[] ids,
+        string? dispatchRevision, CancellationToken token) => await ReadDocuments(containers, ids, token);
+
+    private async ValueTask<bool> ReadClaimDocuments(string jobId, long now, CancellationToken ct, string? method = null)
     {
         string id = _stringIds.Get(jobId);
         int shard = Shard(jobId);
@@ -17,9 +21,15 @@ public abstract partial class LibrarianJobStore
         string?[] rows;
         if (UsesAtomicCounters)
         {
-            rows = await ReadDocuments(policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, Control]
+            var snapshot = await ReadGuardedClaimDocuments(policyId is null ? [_jobs.Name, _running.Name, _payloads.Name, Control]
                     : [_jobs.Name, _running.Name, _payloads.Name, Control, _policies.Name],
-                policyId is null ? [id, id, id, feed] : [id, id, id, feed, policyId], ct);
+                policyId is null ? [id, id, id, feed] : [id, id, id, feed, policyId], Session.DispatchRevision, ct);
+            if (snapshot is null)
+            {
+                Session.RetryClaim = true;
+                return false;
+            }
+            rows = snapshot;
         }
         else
         {
@@ -37,6 +47,7 @@ public abstract partial class LibrarianJobStore
         Session.FeedKey = feed;
         Session.FeedValue = rows[policyId is null ? ^1 : ^2];
         if (policyId is not null) _policies.SeedRead(policyId, rows[^1]);
+        return true;
     }
 
     protected virtual ValueTask<(bool Method, bool Partition)?> ReadConcurrencyLimits(string method, int? methodLimit,

@@ -117,6 +117,32 @@ public sealed class LibrarianInteropTests
     }
 
     [Test]
+    public async Task Empty_maintenance_skips_validation_but_expiry_still_checks_the_lease(CancellationToken ct)
+    {
+        var clock = new PartitionTestClock();
+        await using var database = new Database();
+        await using var store = new Store(database, clock);
+        await using var peer = new Store(database.Inner, clock);
+        await store.Enqueue(Request(), cancellationToken: ct);
+        JobLease lease = (await store.Claim("worker", TimeSpan.FromSeconds(30), ct))!;
+        bool renewed = false;
+        database.BeforeCommit = async () =>
+        {
+            // Simulate an overlapping renewal that won before the recovery commit.
+            var earlier = new PartitionTestClock();
+            earlier.Advance(TimeSpan.FromSeconds(29));
+            await using var other = new Store(database.Inner, earlier);
+            renewed = await other.Renew(lease, TimeSpan.FromMinutes(2), ct) == Communication.Enums.LeaseStatus.Renewed;
+        };
+        await store.Maintain(8, ct);
+        Check(database.BeforeCommit is not null, "Idle maintenance issued a read-only commit.");
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await store.Maintain(8, ct);
+        Check(renewed && await peer.Renew(lease, TimeSpan.FromMinutes(2), ct) == Communication.Enums.LeaseStatus.Renewed,
+            "Recovery overwrote a concurrently renewed lease.");
+    }
+
+    [Test]
     public async ValueTask Retried_attempt_discards_cached_values_and_preserves_both_writers_history(CancellationToken cancellationToken)
     {
         await using var database = new Database();

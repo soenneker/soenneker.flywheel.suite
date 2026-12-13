@@ -186,7 +186,7 @@ public abstract partial class LibrarianJobStore
             var due = _schedules.CountRange("value.dueAt", minimum: long.MinValue, maximum: now, validateRange: false).AsTask();
             await Task.WhenAll(leases, due);
             return (now, await leases != 0, await due != 0, true);
-        }, pointReadsOnly: true, lane: _readers, probe: SupportsMaintenanceSnapshot ? ProbeMaintenance : null);
+        }, pointReadsOnly: true, lane: _readers, probe: SupportsMaintenanceSnapshot ? ProbeMaintenance : null, maintenance: true);
         if (recovery) await Drain(RecoverExpired);
         if (schedules) await Drain(ScheduleDue);
         if (prune || recovery || schedules) await Drain(PruneHistory);
@@ -230,7 +230,7 @@ public abstract partial class LibrarianJobStore
                 await AdvanceChain(recovered, now);
             }
             return expiredLeases.Count;
-        });
+        }, maintenance: true);
 
     private Task<int> ScheduleDue(int batchSize, long cutoff, CancellationToken ct) =>
         Mutate(ct, async now =>
@@ -249,7 +249,7 @@ public abstract partial class LibrarianJobStore
                 await Occurrence(pair.Key, s with { DueAt = next }, now, due);
             }
             return dueSchedules.Count;
-        });
+        }, maintenance: true);
 
     private async Task<int> PruneHistory(int batchSize, long cutoff, CancellationToken ct)
     {
@@ -316,7 +316,7 @@ public abstract partial class LibrarianJobStore
             }
             int candidateCount = expiredJobs.Count;
             var continuing = new List<string>();
-            expiredJobs = await RetainWorkflowMembers(expiredJobs, now, continuing);
+            if (candidateCount != 0) expiredJobs = await RetainWorkflowMembers(expiredJobs, now, continuing);
             // Move past protected workflow members so they cannot starve unrelated history cleanup.
             long nextRetentionOffset = candidateCount < batchSize ? 0 :
                 (long)retentionOffset + Math.Max(0, candidateCount - expiredJobs.Count);
@@ -328,7 +328,7 @@ public abstract partial class LibrarianJobStore
             foreach (var log in expiredLogs)
                 if (await _logs.Get(log.Key) is { } remaining) await PruneLogPages(log.Key, remaining, now);
             return (Math.Max(candidateCount, Math.Max(expiredLogs.Count, expiredHistory.Count)), continuing);
-        });
+        }, maintenance: true);
         foreach (string workflowId in continuing)
         {
             int take = batchSize;

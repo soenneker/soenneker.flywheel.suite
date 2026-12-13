@@ -80,6 +80,68 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask FirstWritePreparesLeaseAndMaintenanceIndexes(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        await store.Enqueue(Request(), ct);
+        string prefix = LibrarianPrefix(ns);
+        Check(await db.SetContainsAsync(prefix + "flywheel.running:schema", "value.leaseUntil"),
+            "Lease recovery would have to build an index while leases are renewing.");
+        foreach (string path in new[] { "value.targetNodeId", "completedAt" })
+            Check(await db.SetContainsAsync(prefix + "flywheel.jobs:schema", path),
+                $"Job maintenance index {path} was missing after initialization.");
+    }));
+
+    [Test]
+    public ValueTask BlockedRenewalAllowsIndependentProgressAndDrainsOnDispose(CancellationToken ct) => new(WithStore(async (writer, db, ns) =>
+    {
+        TimeSpan duration = TimeSpan.FromSeconds(30);
+        async Task<JobLease> Seed()
+        {
+            await writer.Enqueue(Request(), cancellationToken: ct);
+            return (await writer.Claim("running", duration, ct))!;
+        }
+
+        JobLease first = await Seed();
+        JobLease peer;
+        do { peer = await Seed(); }
+        while ((StringComparer.Ordinal.GetHashCode(first.Job.Id) & 15) == (StringComparer.Ordinal.GetHashCode(peer.Job.Id) & 15));
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        await using var reader = new RedisJobStore(async token =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            return db;
+        }, ns);
+        Task<LeaseStatus> blocked = reader.Renew(first, duration, ct);
+        Task disposing;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            using (var duplicate = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Task<LeaseStatus> queued = reader.Renew(first, duration, duplicate.Token);
+                Check(Volatile.Read(ref calls) == 1, "The same job entered two renewal sessions.");
+                await duplicate.CancelAsync();
+                try { await queued; throw new Exception("Queued renewal ignored cancellation."); }
+                catch (OperationCanceledException) when (duplicate.IsCancellationRequested) { }
+            }
+            Check(await reader.Renew(peer, duration, ct).WaitAsync(TimeSpan.FromSeconds(3), ct) == LeaseStatus.Renewed,
+                "A blocked lease delayed an independent renewal.");
+            disposing = reader.DisposeAsync().AsTask();
+            Check(!disposing.IsCompleted, "Disposal did not wait for an active renewal.");
+        }
+        finally { release.TrySetResult(); }
+        Check(await blocked == LeaseStatus.Renewed, "Disposal interrupted a renewal in progress.");
+        await disposing.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    }));
+
+    [Test]
     public ValueTask ContinuousEnqueuesCannotHoldTheClaimGatePastTheRenewalDeadline(CancellationToken cancellationToken) => new ValueTask(WithStore(async (writer, db, ns) =>
     {
         IDatabase wrapped = DispatchProxy.Create<IDatabase, ContendedDatabase>();

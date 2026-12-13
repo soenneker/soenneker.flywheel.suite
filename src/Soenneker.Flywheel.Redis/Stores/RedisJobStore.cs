@@ -32,6 +32,25 @@ public sealed class RedisJobStore : LibrarianJobStore
     protected override ValueTask<bool> ReadAtomicCounters(bool live, long first, long last, Dictionary<long, JobHistoryPoint> points,
         CancellationToken token) => _reader!.ReadCounters(live, first, last, points, token);
 
+    // Install hot indexes while the namespace is empty. Otherwise the first maintenance
+    // pass can compete with every lease renewal while trying to backfill the same rows.
+    protected override async ValueTask InitializeIndexes(CancellationToken token)
+    {
+        if (_reader is null) return;
+        RedisLibrarianDatabase database = _reader.Database;
+        var jobs = await database.GetContainer("flywheel.jobs", token).ConfigureAwait(false);
+        var running = await database.GetContainer("flywheel.running", token).ConfigureAwait(false);
+        var dispatch = await database.GetContainer("flywheel.dispatch", token).ConfigureAwait(false);
+        await Task.WhenAll(
+            jobs.EnsureIndex("value.state", token).AsTask(),
+            jobs.EnsureIndex("value.targetNodeId", token).AsTask(),
+            jobs.EnsureIndex("completedAt", token).AsTask(),
+            running.EnsureIndex("value.leaseUntil", token).AsTask(),
+            dispatch.EnsureIndex("value.order", token).AsTask(),
+            dispatch.EnsureIndex("value.name", token).AsTask()).ConfigureAwait(false);
+    }
+
+    protected override bool SupportsConcurrentRenewals => _reader is not null;
     protected override bool SupportsDocumentSnapshots => _reader is not null;
     protected override ValueTask<bool> ExecuteBatch(LibrarianBatch batch, CancellationToken token) =>
         _reader is null ? base.ExecuteBatch(batch, token) : _reader.Commit(batch, token);
@@ -49,6 +68,9 @@ public sealed class RedisJobStore : LibrarianJobStore
 
     protected override void ObserveClaimHeadDepth(int depth) => _reader?.SetHeadDepth(depth);
     protected override void ObserveScheduledDocument(string documentId) => _reader?.RememberScheduled(documentId);
+    protected override ValueTask<string?[]?> ReadGuardedClaimDocuments(string[] containers, string[] ids,
+        string? dispatchRevision, CancellationToken token) => _reader!.ClaimDocuments(containers, ids, dispatchRevision, token);
+
     protected override ValueTask<string?[]> ReadDocuments(string[] containers, string[] ids, CancellationToken token) =>
         _reader!.Documents(containers, ids, token);
 
@@ -56,6 +78,10 @@ public sealed class RedisJobStore : LibrarianJobStore
         _reader!.TimedDocuments(containers, ids, token);
 
     protected override ValueTask<bool> IsMaintenanceEmpty(CancellationToken token) => _reader!.IsMaintenanceEmpty(token);
+
+    protected override ValueTask<(bool Prune, int? Busy)> ReadHeartbeatSample(string node, long now, long nodesThrough,
+        CancellationToken token) => _reader is null ? base.ReadHeartbeatSample(node, now, nodesThrough, token)
+            : _reader.HeartbeatSample(node, now, nodesThrough, token);
 
     protected override bool SupportsMaintenanceSnapshot => _reader is not null;
 

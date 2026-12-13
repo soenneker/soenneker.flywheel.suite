@@ -32,6 +32,8 @@ public abstract partial class LibrarianJobStore
     protected virtual ValueTask<string?> ReadControl(ILibrarianContainer control, string id, CancellationToken token) => control.GetItem(id, token);
     protected virtual ValueTask<string?[]> ReadControls(ILibrarianContainer control, string[] ids, CancellationToken token) => control.GetItems(ids, token);
 
+    protected virtual ValueTask InitializeIndexes(CancellationToken token) => ValueTask.CompletedTask;
+
     protected virtual ValueTask BeforeOperation(CancellationToken token) => ValueTask.CompletedTask;
 
     /// <summary>Optionally reads claim counts and the supplied control documents in one atomic snapshot.
@@ -54,7 +56,7 @@ public abstract partial class LibrarianJobStore
         Mutate(token, action, lane: _readers, pointReadsOnly: pointReadsOnly, controlIds: controlIds, needsTime: needsTime, operation: operation);
 
     private async Task<T> Mutate<T>(CancellationToken cancellationToken, Func<long, Task<T>> action, bool publishChanges = true, StoreLane? lane = null, bool pointReadsOnly = false,
-        string[]? controlIds = null, string? jobId = null, string[]? jobTables = null, Func<T>? emptyClaimResult = null, Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe = null, bool needsTime = true, [CallerMemberName] string operation = "")
+        string[]? controlIds = null, string? jobId = null, string[]? jobTables = null, Func<T>? emptyClaimResult = null, Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe = null, bool needsTime = true, bool maintenance = false, [CallerMemberName] string operation = "")
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_operationTimeout);
@@ -67,16 +69,24 @@ public abstract partial class LibrarianJobStore
         }
         try
         {
+            // Keep a single admission budget. Independent Redis leases can overlap, but
+            // renewals for the same job must always serialize on the same session.
+            StoreLane execution = lane;
+            if (lane == _renewals && SupportsConcurrentRenewals && jobId is not null)
+            {
+                int index = StringComparer.Ordinal.GetHashCode(jobId) & (_renewalLanes.Length - 1);
+                execution = LazyInitializer.EnsureInitialized(ref _renewalLanes[index], static () => new StoreLane(renewalOnly: true));
+            }
             for (int attempt = 0; ; attempt++)
             {
                 long waiting = System.Diagnostics.Stopwatch.GetTimestamp();
-                using (await lane.Gate.Lock(deadline.Token).NoSync())
+                using (await execution.Gate.Lock(deadline.Token).NoSync())
                 {
-                    _session.Value = lane.State;
+                    _session.Value = execution.State;
                     FlywheelStorageMetrics.GateWait.Record(System.Diagnostics.Stopwatch.GetElapsedTime(waiting).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds, jobId, jobTables, emptyClaimResult, probe, needsTime).NoSync();
+                    (bool committed, T result) = await TryMutate(deadline.Token, action, publishChanges, pointReadsOnly, controlIds, jobId, jobTables, emptyClaimResult, probe, needsTime, maintenance).NoSync();
                     FlywheelStorageMetrics.Duration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                         new KeyValuePair<string, object?>("operation", operation));
                     if (committed) return result;
@@ -84,7 +94,10 @@ public abstract partial class LibrarianJobStore
                 }
                 if (attempt >= 127) throw new TimeoutException("Flywheel transaction repeatedly conflicted with another worker.");
                 // Release the shared table state and gate so renewals can progress; retries share the operation deadline.
-                await Task.Delay(Random.Shared.Next(1, 10), deadline.Token).NoSync();
+                // Spread repeated collisions on the same indexed queue head across timer ticks.
+                // The first retry keeps the usual jitter. Cap subsequent windows at 40 ms.
+                int window = emptyClaimResult is not null && SupportsIndexedRowGuards ? 10 << Math.Min(attempt, 2) : 10;
+                await Task.Delay(Random.Shared.Next(1, window), deadline.Token).NoSync();
             }
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
@@ -96,7 +109,7 @@ public abstract partial class LibrarianJobStore
     }
 
     private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds, string? jobId, string[]? jobTables, Func<T>? emptyClaimResult,
-        Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe, bool needsTime)
+        Func<CancellationToken, ValueTask<(bool Complete, T Result)>>? probe, bool needsTime, bool maintenance)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await BeforeOperation(ct).NoSync();
@@ -154,6 +167,7 @@ public abstract partial class LibrarianJobStore
                 // Unrelated completions and renewals need not invalidate this claim.
                 if (!SupportsIndexedRowGuards || claim.Value.Head is null) _jobs.TrackScan();
                 _dispatch.TrackScan();
+                Session.DispatchRevision = claim.Value.Revisions[1];
             }
             Session.LifecycleRevision = !pointReadsOnly && (controlIds is null || controlIds[1] == "revision") ? controlValues?[1] : null;
             string? format = controlValues is null ? await ReadControl(control, "format", ct).NoSync() : controlValues[0];
@@ -163,16 +177,22 @@ public abstract partial class LibrarianJobStore
             InvalidDataException? inconsistent = null;
             try { result = await action(now).NoSync(); }
             catch (InvalidDataException ex) { inconsistent = ex; }
+            if (Session.RetryClaim) return (false, default!);
             int writeCount = 0, touchedCount = 0;
             foreach (ILibrarianTable table in tables)
             {
                 writeCount += table.WriteCount;
                 if (table.Touched) touchedCount++;
             }
-            if (writeCount == 0 && inconsistent is null && Session.Activity is { PruneLive: false, PruneSamples: false })
+            // An empty maintenance pass only guides the drain loop. Concurrent changes are
+            // picked up on the next pass. Validate every mutation and any suspected corruption.
+            if (writeCount == 0 && inconsistent is null && Session.CounterIncrements is not { Count: > 0 } &&
+                (maintenance || Session.Activity is { PruneLive: false, PruneSamples: false }))
                 return (true, result);
-            var writes = new List<LibrarianWrite>(writeCount + (writeCount == 0 ? 0 : touchedCount + 3));
-            var conditions = new List<LibrarianCondition>(touchedCount + 3);
+            var writes = Session.Writes;
+            var conditions = Session.Conditions;
+            if (writeCount != 0) writes.EnsureCapacity(writeCount + touchedCount + 3);
+            conditions.EnsureCapacity(touchedCount + 3);
             for (int i = 0; i < tables.Length; i++)
             {
                 ILibrarianTable table = tables[i];
@@ -193,6 +213,7 @@ public abstract partial class LibrarianJobStore
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inconsistent).Throw();
                 return (false, default!);
             }
+            if (format is null && writeCount != 0) await InitializeIndexes(ct).NoSync();
             if (format != "5" && writeCount != 0) writes.Add(new LibrarianWrite(Control, "format", "5"));
             if (writes.Count != 0)
             {
@@ -211,7 +232,7 @@ public abstract partial class LibrarianJobStore
                 {
                     string feedKey = FeedKeys[Shard(changes[0].JobId ?? changes[0].Kind)];
                     string? previous = feedKey == Session.FeedKey ? Session.FeedValue : await ReadControl(control, feedKey, ct).NoSync();
-                    string? previousId = previous is null ? null : JsonUtil.Deserialize<StoreRevision>(previous, LibraryJsonContext.Get<StoreRevision>())!.Revision;
+                    string? previousId = previous is null ? null : JsonUtil.Deserialize<StoreRevisionId>(previous, LibraryJsonContext.Get<StoreRevisionId>())!.Revision;
                     writes.Add(new LibrarianWrite(Control, feedKey, JsonUtil.Serialize(new StoreRevision(next, previousId, changes), LibraryJsonContext.Get<StoreRevision>())!));
                     // One unconditional tip lets every idle watcher poll a single key.
                     writes.Add(new LibrarianWrite(Control, "feed", next));
@@ -231,11 +252,14 @@ public abstract partial class LibrarianJobStore
         }
         finally
         {
+            Session.ResetBatch();
             Session.CounterIncrements?.Clear();
             Session.FeedKey = null;
             Session.FeedValue = null;
             Session.Activity = null;
             Session.ClaimHead = null;
+            Session.DispatchRevision = null;
+            Session.RetryClaim = false;
             Session.Token = default;
             foreach (ILibrarianTable table in tables) table.Reset();
         }
@@ -245,7 +269,7 @@ public abstract partial class LibrarianJobStore
         bool schedules = _schedules.WriteCount != 0;
         bool servers = _nodes.WriteCount != 0 && Session.NotifyServers;
         if (_jobs.WriteCount == 0 && _logs.WriteCount == 0 && !schedules && !servers) return [];
-        var changes = new HashSet<JobChange>();
+        var changes = Session.Changes;
         if (_jobs.WriteCount != 0) _jobs.AddJobChanges(changes, "Job");
         if (_logs.WriteCount != 0) _logs.AddJobChanges(changes, "Logs");
         if (schedules) changes.Add(new JobChange("Schedules"));
@@ -297,7 +321,7 @@ public abstract partial class LibrarianJobStore
             string? after = changed >= 0 ? current[changed] : null;
             previous = current;
             StoreRevision? entry = after is null ? null : JsonUtil.Deserialize<StoreRevision>(after, LibraryJsonContext.Get<StoreRevision>());
-            string? previousId = before is null ? null : JsonUtil.Deserialize<StoreRevision>(before, LibraryJsonContext.Get<StoreRevision>())!.Revision;
+            string? previousId = before is null ? null : JsonUtil.Deserialize<StoreRevisionId>(before, LibraryJsonContext.Get<StoreRevisionId>())!.Revision;
             if (entry is null || entry.Previous != previousId) yield return JobChange.Resync;
             else foreach (JobChange change in entry.Changes) yield return change;
         }
@@ -313,9 +337,16 @@ public abstract partial class LibrarianJobStore
         using (await _readers.Gate.Lock().NoSync())
         {
             if (_disposed) return;
+            _disposed = true;
+            // New attempts check _disposed inside their gate. Drain attempts that
+            // passed that check before releasing the underlying database.
+            for (int i = 0; i < _renewalLanes.Length; i++)
+            {
+                if (Volatile.Read(ref _renewalLanes[i]) is { } lane)
+                    using (await lane.Gate.Lock().NoSync()) { }
+            }
             _searchLimit.Dispose();
             if (_ownsDatabase) await _database.DisposeAsync().NoSync();
-            _disposed = true;
         }
     }
 }

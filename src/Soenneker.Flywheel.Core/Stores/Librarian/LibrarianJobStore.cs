@@ -19,7 +19,9 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
     // Each lane isolates its optimistic read/write state. Provider conditions fence commits across lanes and hosts.
     private readonly StoreLane _normal = new();
     private readonly StoreLane _completions = new();
-    private readonly StoreLane _renewals = new();
+    private readonly StoreLane _renewals = new(renewalOnly: true);
+    private readonly StoreLane?[] _renewalLanes = new StoreLane?[16];
+    protected virtual bool SupportsConcurrentRenewals => false;
     private readonly StoreLane _readers = new();
     private readonly StoreLane _heartbeats = new();
     private readonly AsyncLocal<LibrarianSession?> _session = new();
@@ -246,8 +248,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 {
                     // Re-arm only after admission. Repeatedly polling a blocked method
                     // should not keep reading its payload and transition history.
+                    if (!await ReadClaimDocuments(candidate.Id, now, Session.Token, candidate.Name)) return null;
                     _lastAdmittedMethod = null;
-                    await ReadClaimDocuments(candidate.Id, now, Session.Token, candidate.Name);
                 }
                 MethodPolicy? configured = await _policies.Get(candidate.Name);
                 if (configured?.Pools is { Length: > 0 } pools ? !pools.Contains(pool, StringComparer.Ordinal) : pool != "default")
@@ -270,7 +272,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                 }
                 if (SupportsDocumentSnapshots)
                 {
-                    if (!prefetched) await ReadClaimDocuments(candidate.Id, now, Session.Token);
+                    if (!prefetched && !await ReadClaimDocuments(candidate.Id, now, Session.Token)) return null;
                     _lastAdmittedMethod = candidate.Name;
                     _lastAdmittedPool = pool;
                 }

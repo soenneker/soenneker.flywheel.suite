@@ -27,6 +27,27 @@ public sealed partial class FlywheelRedisTests
     }));
 
     [Test]
+    public ValueTask HeartbeatSamplesOnlyLiveLeasesForItsOwner(CancellationToken ct) => new(WithStore(async (store, db, ns) =>
+    {
+        const string owner = "worker!雪";
+        TimeSpan ttl = TimeSpan.FromMinutes(2);
+        await using var database = OpenLibrarian(db, ns);
+        await (await database.GetContainer("flywheel.jobs", ct)).EnsureIndex("value.owner", ct);
+        await (await database.GetContainer("flywheel.running", ct)).EnsureIndex("value.leaseUntil", ct);
+        await store.Enqueue(Request(), ct);
+        Check(await store.Claim(owner, ttl, ct) is not null, "Missing active job.");
+        await store.Heartbeat(owner, 2, ttl, ct);
+        Check((await store.GetServer(owner, ct))!.WorkerHistory[^1].BusyWorkers == 1, "Incorrect active lease count.");
+        await store.Heartbeat("other", 2, ttl, ct);
+        Check((await store.GetServer("other", ct))!.WorkerHistory[^1].BusyWorkers == 0, "Heartbeat reused another owner bucket.");
+        await store.Enqueue(Request(), ct);
+        Check(await store.Claim(owner, TimeSpan.FromMilliseconds(1), ct) is not null, "Missing short lease.");
+        await Task.Delay(20, ct);
+        await store.Heartbeat(owner, 2, ttl, ct);
+        Check((await store.GetServer(owner, ct))!.WorkerHistory[^1].BusyWorkers == 1, "Expired lease counted before recovery.");
+    }));
+
+    [Test]
     public ValueTask ServerHeartbeatsReportWorkerCapacity(CancellationToken cancellationToken) => new ValueTask(WithStore(async store =>
     {
         await store.Heartbeat("server-one", 12, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);

@@ -139,18 +139,24 @@ public abstract partial class LibrarianJobStore
     {
         ValidateId(node);
         ArgumentNullException.ThrowIfNull(pools);
-        WorkerPoolCapacity[] capacities = pools.OrderBy(pool => pool.Name, StringComparer.Ordinal).ToArray();
-        if (capacities.Length is < 1 or > 256 || capacities.Any(pool => string.IsNullOrWhiteSpace(pool.Name) || pool.Name.Length > 200 || pool.Workers is < 0 or > 256) ||
-            capacities.Select(pool => pool.Name).Distinct(StringComparer.Ordinal).Count() != capacities.Length ||
-            capacities.Sum(pool => (long)pool.Workers) > 256)
-            throw new ArgumentOutOfRangeException(nameof(pools));
-        int workers = capacities.Sum(pool => pool.Workers);
+        if (pools.Count is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(pools));
+        WorkerPoolCapacity[] capacities = pools.ToArray();
+        Array.Sort(capacities, static (left, right) => string.CompareOrdinal(left.Name, right.Name));
+        int workers = 0;
+        for (int i = 0; i < capacities.Length; i++)
+        {
+            var pool = capacities[i];
+            if (string.IsNullOrWhiteSpace(pool.Name) || pool.Name.Length > 200 || pool.Workers is < 0 or > 256 ||
+                i > 0 && pool.Name == capacities[i - 1].Name)
+                throw new ArgumentOutOfRangeException(nameof(pools));
+            workers += pool.Workers;
+        }
+        if (workers > 256) throw new ArgumentOutOfRangeException(nameof(pools));
         long milliseconds = Duration(ttl);
         return Mutate(cancellationToken, async now =>
         {
             Node previous = await _nodes.Get(node);
             Session.NotifyServers = previous.ExpiresAt <= now || previous.Workers != workers || !(previous.Pools ?? []).SequenceEqual(capacities);
-            await PruneServers(now, 8);
             ServerWorkerHistoryPoint[] history = await SampleWorkerHistory(node, now, now + milliseconds, previous.WorkerHistory ?? [], cancellationToken);
             if (previous.ExpiresAt > 0) FlywheelStorageMetrics.HeartbeatAge.Record(Math.Max(0, now - previous.ExpiresAt + milliseconds));
             await _nodes.Set(node, new Node(now + milliseconds, workers) { WorkerHistory = history, Pools = capacities }).NoSync();
@@ -158,15 +164,26 @@ public abstract partial class LibrarianJobStore
         }, lane: _heartbeats, controlIds: ServerControls, jobId: node, jobTables: NodeTable);
     }
 
+    protected virtual ValueTask<(bool Prune, int? Busy)> ReadHeartbeatSample(string node, long now, long nodesThrough,
+        CancellationToken token) => new((true, null));
+
     private async ValueTask<ServerWorkerHistoryPoint[]> SampleWorkerHistory(string node, long now, long expiresAt,
         ServerWorkerHistoryPoint[] history, CancellationToken cancellationToken)
     {
+        (bool Prune, int? Busy) sample;
+        try { sample = await ReadHeartbeatSample(node, now, NodesThrough(now), Session.Token); }
+        catch (TimeoutException) when (!cancellationToken.IsCancellationRequested)
+        {
+            FlywheelStorageMetrics.MissedWorkerSamples.Add(1);
+            return history;
+        }
+        if (sample.Prune) await PruneServers(now, 8);
         int busy;
         try
         {
-            busy = UseServerQueries
+            busy = sample.Busy ?? (UseServerQueries
                 ? await _jobs.ObserveCount(entry => entry.Value.Owner == node && entry.Value.LeaseUntil > now)
-                : (await _jobs.Find("owner", node)).Count(j => j.State == JobState.Running && j.LeaseUntil > now);
+                : (await _jobs.Find("owner", node)).Count(j => j.State == JobState.Running && j.LeaseUntil > now));
         }
         catch (TimeoutException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -176,11 +193,16 @@ public abstract partial class LibrarianJobStore
         }
 
         long bucket = now / 5000 * 5000;
-        ServerWorkerHistoryPoint[] retained = history.Where(point => point.Timestamp < bucket).ToArray();
-        // Keep the preceding observation too, so the left edge has its last known count.
-        return retained.Where(point => point.Timestamp < bucket - 300000).TakeLast(1)
-            .Concat(retained.Where(point => point.Timestamp >= bucket - 300000))
-            .Append(new ServerWorkerHistoryPoint(bucket, busy, expiresAt)).ToArray();
+        // Buckets are appended chronologically. Replace the current bucket and keep
+        // one observation before the five-minute window for its left edge.
+        int end = history.Length;
+        while (end > 0 && history[end - 1].Timestamp >= bucket) end--;
+        int start = 0;
+        while (start + 1 < end && history[start + 1].Timestamp < bucket - 300000) start++;
+        var result = new ServerWorkerHistoryPoint[end - start + 1];
+        history.AsSpan(start, end - start).CopyTo(result);
+        result[^1] = new ServerWorkerHistoryPoint(bucket, busy, expiresAt);
+        return result;
     }
 
     private async Task<WorkerServerView> Server(string node, Node data, long now, bool includeHistory = false) =>

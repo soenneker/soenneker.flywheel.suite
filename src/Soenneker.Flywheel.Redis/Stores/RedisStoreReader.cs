@@ -75,7 +75,7 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         """;
 
     private const string ReadHeadScript = PrimaryTime + "\n" + """
-        if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return false end
+        if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return {} end
         local rows = {}
         for i = 2, #KEYS do
             rows[i-1] = redis.call('HGET', KEYS[i], 'json')
@@ -103,7 +103,7 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
     internal RedisLibrarianDatabase Database => _source.Value;
     internal bool ReadsFrom(RedisLibrarianDatabase source) => _source.IsValueCreated && ReferenceEquals(_source.Value, source);
 
-    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token, bool retryStale = true)
+    internal async ValueTask<(int Pending, bool? Ordered, string?[] Revisions, string[]? Head, long? Timestamp)?> Read(string[] controlIds, CancellationToken token, int retries = 3)
     {
         RedisKey[] template = _keys ??= CreateKeys();
         string documentPrefix = _dispatchDocuments ??= _prefix + "flywheel.dispatch:document:";
@@ -148,12 +148,13 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             headKeys[0] = keys[^2];
             for (int i = 0; i < count; i++) headKeys[i + 1] = documentPrefix + ids[i];
             RedisResult rows = await store.ScriptEvaluateAsync(ReadHeadScript, headKeys, [(string?)parts[3] ?? ""]).WaitAsync(token).ConfigureAwait(false);
-            // Another host changed the queue between the two scripts. Retry the compact
-            // snapshot once before falling back to the general indexed query.
-            if (rows.IsNull) return retryStale ? await Read(controlIds, token, false).ConfigureAwait(false) : null;
+            if (rows.IsNull) return null;
             var result = (RedisResult[])rows!;
-            head = (string[])result[0]!;
             _expectedHead = ids.Length > 1 ? ids[1] : null;
+            // Retry only version races. A missing row still uses the general indexed path.
+            if (result.Length == 0)
+                return retries > 0 ? await Read(controlIds, token, retries - 1).ConfigureAwait(false) : null;
+            head = (string[])result[0]!;
             return (pending, true, revisions, head, result[1].IsNull ? null : (long)result[1]);
         }
         return (pending, ordered < 0 ? null : ordered == 1, revisions, head, null);
@@ -190,6 +191,26 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         end
         """;
 
+    // The fourth document is the feed field in the packed control hash. Reject a stale
+    // selection before fetching or transferring the job, payload and method policy.
+    private const string ClaimDocumentsScript = """
+        local control = redis.call('HMGET', KEYS[4], 'FLYWHEEL.DISPATCH', ARGV[4])
+        if control[1] ~= ARGV[#ARGV] then return false end
+        local result = {}
+        for i = 1, #KEYS do
+            if i == 4 then result[i] = control[2]
+            else result[i] = redis.call('HGET', KEYS[i], ARGV[i]) end
+        end
+        return result
+        """;
+
+    internal async ValueTask<string?[]?> ClaimDocuments(string[] containers, string[] ids, string? dispatchRevision, CancellationToken token)
+    {
+        if (dispatchRevision is null) return await Documents(containers, ids, token).ConfigureAwait(false);
+        var result = await ReadDocumentFieldsAsync(ClaimDocumentsScript, containers, ids, token, dispatchRevision).ConfigureAwait(false);
+        return result.IsNull ? null : (string?[])result!;
+    }
+
     private const string ReadDocumentsScript = ReadDocumentFields + "\nreturn result";
     private const string ReadTimedDocumentsScript = PrimaryTime + "\n" + ReadDocumentFields + "\nreturn {primaryTime(), result}";
 
@@ -202,10 +223,12 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
         return ((string?[])result[1]!, result[0].IsNull ? null : (long)result[0]);
     }
 
-    private async ValueTask<RedisResult> ReadDocumentFieldsAsync(string script, string[] containers, string[] ids, CancellationToken token)
+    private async ValueTask<RedisResult> ReadDocumentFieldsAsync(string script, string[] containers, string[] ids, CancellationToken token,
+        string? dispatchRevision = null)
     {
         var keys = new RedisKey[ids.Length];
-        var fields = new RedisValue[ids.Length];
+        var fields = new RedisValue[dispatchRevision is null ? ids.Length : ids.Length + 1];
+        if (dispatchRevision is not null) fields[^1] = dispatchRevision;
         for (int i = 0; i < keys.Length; i++)
         {
             if (containers[i] == "flywheel.control")

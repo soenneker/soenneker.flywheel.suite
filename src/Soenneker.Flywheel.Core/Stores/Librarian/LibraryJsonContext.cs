@@ -49,6 +49,7 @@ namespace Soenneker.Flywheel.Core.Stores.Librarian;
 [JsonSerializable(typeof(LibrarianEntry<string, ManualJobSummary>))]
 [JsonSerializable(typeof(LibrarianEntry<string, ManualJob>))]
 [JsonSerializable(typeof(StoreRevision))]
+[JsonSerializable(typeof(StoreRevisionId))]
 [JsonSerializable(typeof(VersionKey))]
 [JsonSerializable(typeof(bool))]
 [JsonSerializable(typeof(int))]
