@@ -14,6 +14,12 @@ public static class RedisContentionBenchmark
 {
     public static async Task Run()
     {
+        bool worker = Environment.GetCommandLineArgs().Contains("--contention-worker");
+        if (!worker && int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_BENCHMARK_PROCESSES"), out int processes) && processes > 1)
+        {
+            await RedisContentionProcesses.Run(processes);
+            return;
+        }
         int jobsPerHost = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_BENCHMARK_JOBS_PER_HOST"), out int jobs) && jobs > 0
             ? jobs : 30;
         int hostCount = int.TryParse(Environment.GetEnvironmentVariable("FLYWHEEL_BENCHMARK_HOSTS"), out int hosts) ? hosts : 4;
@@ -28,7 +34,8 @@ public static class RedisContentionBenchmark
             Environment.GetEnvironmentVariable("FLYWHEEL_TEST_REDIS") ?? "localhost:6379");
         if (profile) connection.RegisterProfiler(() => active.Value?.Session!);
         IDatabase db = connection.GetDatabase();
-        string ns = "contention-" + Guid.NewGuid().ToString();
+        string ns = "contention-" + (worker ? Guid.Parse((await Console.In.ReadLineAsync(ct))!) : Guid.NewGuid());
+        string workerPrefix = worker ? Environment.ProcessId + "-" : "";
         var stores = Enumerable.Range(0, hostCount).Select(_ => new RedisJobStore(_ => Task.FromResult(db), ns)).ToArray();
         long conflicts = 0, timeouts = 0, schemaOrVersionRetries = 0;
         var conflictsByOperation = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
@@ -36,7 +43,8 @@ public static class RedisContentionBenchmark
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
             if (instrument.Meter.Name == "Soenneker.Flywheel.Storage" ||
-                instrument.Meter.Name == "Soenneker.Librarian.Redis" && instrument.Name == "librarian.redis.batch.conflicts")
+                instrument.Meter.Name == "Soenneker.Librarian.Redis" &&
+                (instrument.Name == "librarian.redis.batch.conflicts" || profile && instrument.Name == "librarian.redis.batch.wait"))
                 meterListener.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
@@ -56,10 +64,12 @@ public static class RedisContentionBenchmark
         });
         if (profile) listener.SetMeasurementEventCallback<double>((instrument, value, _, _) =>
         {
-            if (instrument.Name == "flywheel.storage.gate_wait" && active.Value is { } trace) trace.GateMs += value;
+            if (active.Value is not { } trace) return;
+            if (instrument.Name == "flywheel.storage.gate_wait") trace.GateMs += value;
+            if (instrument.Name == "librarian.redis.batch.wait") trace.BatchWaitMs = (trace.BatchWaitMs ?? 0) + value;
         });
         listener.Start();
-        var renewals = new ConcurrentBag<double>();
+        var renewals = new ConcurrentBag<(double StartMs, double DurationMs)>();
         var operations = new ConcurrentBag<double>();
         using var backgroundStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var background = new List<Task>();
@@ -70,8 +80,13 @@ public static class RedisContentionBenchmark
             {
                 int index = i % hostCount;
                 await stores[index].Enqueue(new EnqueueRequest("heartbeat", "{}", new JobPolicy(), TimeSpan.Zero), ct);
-                leases[i] = await stores[index].Claim("host-" + index, TimeSpan.FromSeconds(30), ct)
+                leases[i] = await stores[index].Claim(workerPrefix + "host-" + index, TimeSpan.FromSeconds(30), ct)
                     ?? throw new InvalidOperationException("Unable to seed renewal load.");
+            }
+            if (worker)
+            {
+                Console.WriteLine("ready");
+                if (await Console.In.ReadLineAsync(ct) != "start") throw new InvalidOperationException("Missing start signal.");
             }
             long origin = Stopwatch.GetTimestamp();
             for (int i = 0; i < leases.Length; i++)
@@ -85,7 +100,7 @@ public static class RedisContentionBenchmark
                     if (await host.Renew(lease, TimeSpan.FromSeconds(30), token) != LeaseStatus.Renewed)
                         throw new InvalidOperationException("A live lease was lost under contention.");
                     double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                    renewals.Add(elapsedMs);
+                    renewals.Add((Stopwatch.GetElapsedTime(origin, start).TotalMilliseconds, elapsedMs));
                     if (active.Value is { } trace)
                     {
                         active.Value = null;
@@ -106,7 +121,7 @@ public static class RedisContentionBenchmark
                 {
                     long start = Stopwatch.GetTimestamp();
                     await host.Enqueue(new EnqueueRequest("work", "{}", new JobPolicy(), TimeSpan.Zero), ct);
-                    JobLease lease = await host.Claim("worker-" + index, TimeSpan.FromSeconds(30), ct)
+                    JobLease lease = await host.Claim(workerPrefix + "worker-" + index, TimeSpan.FromSeconds(30), ct)
                         ?? throw new InvalidOperationException("Queued work was not claimable.");
                     if (!await host.Finish(lease, JobOutcome.Succeeded, null, TimeSpan.Zero, ct))
                         throw new InvalidOperationException("Completion lost ownership.");
@@ -119,18 +134,24 @@ public static class RedisContentionBenchmark
             requests = connection.OperationCount - requests;
             await backgroundStop.CancelAsync();
             await Task.WhenAll(background);
+            double[] all = renewals.Select(r => r.DurationMs).Order().ToArray();
+            double[] steady = renewals.Where(r => r.StartMs >= 1000).Select(r => r.DurationMs).Order().ToArray();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 Hosts = stores.Length, LeasesPerHost = perHost, SchemaOrVersionRetries = schemaOrVersionRetries,
                 RenewalsOverTwoCommands = profile ? traces.Count(t => t.Commands > 2) : (int?)null,
                 MaxRenewalCommands = traces.Max(t => (int?)t.Commands),
+                MaxGateMs = traces.Max(t => (double?)t.GateMs), MaxBatchWaitMs = traces.Max(t => t.BatchWaitMs),
                 RenewalProfile = traces.OrderByDescending(t => t.TotalMs).Take(8), Completed = operations.Count, Seconds = elapsed,
                 BytesPerJob = allocated / operations.Count, ClientOperationsPerJob = (double)requests / operations.Count,
                 GcPauseMilliseconds = TimeSpan.FromTicks(pauseTicks).TotalMilliseconds, ConflictsByOperation = conflictsByOperation,
                 JobsPerSecond = operations.Count / elapsed, Conflicts = conflicts, Timeouts = timeouts,
-                CycleP95Milliseconds = Percentile(operations, .95), RenewalCount = renewals.Count,
-                RenewalP99Milliseconds = Percentile(renewals, .99),
-                RenewalP95Milliseconds = Percentile(renewals, .95), RenewalMaxMilliseconds = Percentile(renewals, 1)
+                CycleP95Milliseconds = Percentile(operations.Order().ToArray(), .95), RenewalCount = renewals.Count,
+                RenewalP99Milliseconds = Percentile(all, .99),
+                RenewalP999Milliseconds = Percentile(all, .999),
+                AfterFirstSecond = new { Count = steady.Length, P99Ms = Percentile(steady, .99), P999Ms = Percentile(steady, .999) },
+                Samples = worker ? all : null, SteadySamples = worker ? steady : null,
+                RenewalP95Milliseconds = Percentile(all, .95), RenewalMaxMilliseconds = Percentile(all, 1)
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         finally
@@ -140,8 +161,7 @@ public static class RedisContentionBenchmark
             finally
             {
                 foreach (var store in stores) await store.DisposeAsync();
-                IServer server = connection.GetServer((await db.IdentifyEndpointAsync(FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:"))!);
-                await foreach (RedisKey key in server.KeysAsync(pattern: FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:*")) await db.KeyDeleteAsync(key);
+                if (!worker) await Cleanup(connection, ns);
             }
         }
         async Task Loop(TimeSpan interval, Func<CancellationToken, Task> action)
@@ -152,9 +172,14 @@ public static class RedisContentionBenchmark
         }
     }
 
-    private static double Percentile(ConcurrentBag<double> measurements, double percentile)
+    internal static async Task Cleanup(ConnectionMultiplexer connection, string ns)
     {
-        double[] ordered = measurements.Order().ToArray();
-        return ordered.Length == 0 ? 0 : ordered[Math.Clamp((int)Math.Ceiling(ordered.Length * percentile) - 1, 0, ordered.Length - 1)];
+        IDatabase db = connection.GetDatabase();
+        string prefix = FlywheelRedisOptions.StoragePrefix("flywheel") + ":{" + ns + "}:containers:";
+        IServer server = connection.GetServer((await db.IdentifyEndpointAsync(prefix))!);
+        await foreach (RedisKey key in server.KeysAsync(db.Database, prefix + "*")) await db.KeyDeleteAsync(key);
     }
+
+    internal static double? Percentile(IReadOnlyList<double> ordered, double percentile) =>
+        ordered.Count == 0 ? null : ordered[(int)Math.Ceiling(ordered.Count * percentile) - 1];
 }

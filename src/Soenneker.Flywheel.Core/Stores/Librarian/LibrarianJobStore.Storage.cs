@@ -67,16 +67,11 @@ public abstract partial class LibrarianJobStore
             FlywheelStorageMetrics.Rejections.Add(1, new KeyValuePair<string, object?>("operation", operation));
             throw new TimeoutException("Flywheel storage admission queue is full.");
         }
+        StoreLane execution = lane;
         try
         {
-            // Keep a single admission budget. Independent Redis leases can overlap, but
-            // renewals for the same job must always serialize on the same session.
-            StoreLane execution = lane;
             if (lane == _renewals && SupportsConcurrentRenewals && jobId is not null)
-            {
-                int index = StringComparer.Ordinal.GetHashCode(jobId) & (_renewalLanes.Length - 1);
-                execution = LazyInitializer.EnsureInitialized(ref _renewalLanes[index], static () => new StoreLane(renewalOnly: true));
-            }
+                execution = ReserveRenewal(jobId);
             for (int attempt = 0; ; attempt++)
             {
                 long waiting = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -105,7 +100,11 @@ public abstract partial class LibrarianJobStore
             FlywheelStorageMetrics.Timeouts.Add(1, new KeyValuePair<string, object?>("operation", operation));
             throw new TimeoutException("Flywheel storage exceeded its operation deadline.", ex);
         }
-        finally { Interlocked.Decrement(ref lane.Pending); }
+        finally
+        {
+            if (execution != lane) ReleaseRenewal(jobId!, execution);
+            Interlocked.Decrement(ref lane.Pending);
+        }
     }
 
     private async Task<(bool Committed, T Result)> TryMutate<T>(CancellationToken ct, Func<long, Task<T>> action, bool publishChanges, bool pointReadsOnly, string[]? controlIds, string? jobId, string[]? jobTables, Func<T>? emptyClaimResult,

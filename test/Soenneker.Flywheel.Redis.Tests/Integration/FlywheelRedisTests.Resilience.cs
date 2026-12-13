@@ -101,10 +101,20 @@ public sealed partial class FlywheelRedisTests
             return (await writer.Claim("running", duration, ct))!;
         }
 
-        JobLease first = await Seed();
-        JobLease peer;
-        do { peer = await Seed(); }
-        while ((StringComparer.Ordinal.GetHashCode(first.Job.Id) & 15) == (StringComparer.Ordinal.GetHashCode(peer.Job.Id) & 15));
+        // Two of at most 17 distinct jobs must collide under the old 16-way mapping.
+        var buckets = new JobLease?[16];
+        JobLease first, peer;
+        while (true)
+        {
+            peer = await Seed();
+            int bucket = StringComparer.Ordinal.GetHashCode(peer.Job.Id) & 15;
+            if (buckets[bucket] is { } previous)
+            {
+                first = previous;
+                break;
+            }
+            buckets[bucket] = peer;
+        }
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

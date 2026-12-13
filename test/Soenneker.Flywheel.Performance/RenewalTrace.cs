@@ -11,6 +11,7 @@ internal sealed class RenewalTrace
     public double AtMs { get; private set; }
     public double TotalMs { get; private set; }
     public double GateMs { get; internal set; }
+    public double? BatchWaitMs { get; internal set; }
     public double PauseMs { get; private set; }
     public double QueueMs { get; private set; }
     public double ReadMs { get; private set; }
@@ -29,6 +30,6 @@ internal sealed class RenewalTrace
             if (++Commands == 1) ReadMs = command.SentToResponse.TotalMilliseconds;
             else CommitMs += command.SentToResponse.TotalMilliseconds;
         }
-        OtherMs = TotalMs - QueueMs - GateMs - ReadMs - CommitMs;
+        OtherMs = TotalMs - QueueMs - GateMs - (BatchWaitMs ?? 0) - ReadMs - CommitMs;
     }
 }
