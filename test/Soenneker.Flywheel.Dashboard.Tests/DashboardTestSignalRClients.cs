@@ -14,9 +14,6 @@ internal sealed class DashboardTestSignalRClients(Func<HttpMessageHandler> handl
     public ValueTask<SignalRWebClient> Get(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
         _clients.Get(id, Configure(options), cancellationToken);
 
-    public SignalRWebClient GetSync(string id, SignalRWebClientOptions? options = null, CancellationToken cancellationToken = default) =>
-        _clients.GetSync(id, Configure(options), cancellationToken);
-
     private SignalRWebClientOptions Configure(SignalRWebClientOptions? options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -34,7 +31,5 @@ internal sealed class DashboardTestSignalRClients(Func<HttpMessageHandler> handl
     }
 
     public ValueTask<bool> Remove(string id) => _clients.Remove(id);
-    public void RemoveSync(string id) => _clients.RemoveSync(id);
     public ValueTask DisposeAsync() => _clients.DisposeAsync();
-    public void Dispose() => _clients.Dispose();
 }
