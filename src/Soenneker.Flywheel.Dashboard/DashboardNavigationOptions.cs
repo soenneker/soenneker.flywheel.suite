@@ -16,7 +16,7 @@ public sealed class DashboardNavigationOptions
     /// <summary>Returns an application-base-relative dashboard link under the configured home path.</summary>
     public string Path(string page = "")
     {
-        string path = string.Join("/", new[] { HomePath.Trim('/'), page.Trim('/') }.Where(segment => segment.Length > 0));
+        string path = Soenneker.Flywheel.Communication.DashboardPaths.Relative(HomePath, page);
         return path.Length == 0 ? "./" : path;
     }
 }

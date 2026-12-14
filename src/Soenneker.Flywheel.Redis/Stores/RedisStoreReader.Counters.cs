@@ -9,12 +9,14 @@ namespace Soenneker.Flywheel.Redis;
 
 internal sealed partial class RedisStoreReader
 {
-    private static string CounterName(bool live, long stamp) => (live ? "live-" : "history-") + stamp.ToString(CultureInfo.InvariantCulture);
+    private static string CounterName(bool live, long stamp) => string.Create(CultureInfo.InvariantCulture, $"{(live ? "live-" : "history-")}{stamp}");
 
     internal ValueTask<bool> CommitCounters(LibrarianBatch batch, IReadOnlyList<(long Timestamp, int State)> increments,
         TimeSpan retention, CancellationToken token)
     {
         var counters = new RedisCounterIncrement[increments.Count * 2];
+        long previousMinute = -1, previousHour = -1;
+        string liveName = "", historyName = "";
         for (int i = 0; i < increments.Count; i++)
         {
             var (now, state) = increments[i];
@@ -22,8 +24,18 @@ internal sealed partial class RedisStoreReader
             long bucket = now / 300000 * 300000;
             long minute = second / 60000 * 60000;
             long hour = bucket / 3600000 * 3600000;
-            counters[2 * i] = new(CounterName(true, minute), SlotIndex(second, minute, 1000) + state, 1, minute + 120000);
-            counters[2 * i + 1] = new(CounterName(false, hour), SlotIndex(bucket, hour, 300000) + state, 1,
+            if (minute != previousMinute)
+            {
+                liveName = CounterName(true, minute);
+                previousMinute = minute;
+            }
+            if (hour != previousHour)
+            {
+                historyName = CounterName(false, hour);
+                previousHour = hour;
+            }
+            counters[2 * i] = new(liveName, SlotIndex(second, minute, 1000) + state, 1, minute + 120000);
+            counters[2 * i + 1] = new(historyName, SlotIndex(bucket, hour, 300000) + state, 1,
                 hour + 3600000 + (long)retention.TotalMilliseconds);
         }
         return Database.ExecuteCounterBatch(batch, "flywheel.control", counters, token);

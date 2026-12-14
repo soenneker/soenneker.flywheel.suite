@@ -107,7 +107,7 @@ internal sealed class DashboardBoardConnection(IFlywheelLiveClient live, Activit
         if (snapshot.LiveActivity is { } activity)
             LiveActivity.Update(activity, totals);
         if (Snapshot is { } handlers)
-            foreach (Func<LiveBoard, Task> handler in handlers.GetInvocationList())
+            foreach (Func<LiveBoard, Task> handler in Delegate.EnumerateInvocationList(handlers))
                 await handler(snapshot);
     }
 

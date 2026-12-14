@@ -86,12 +86,14 @@ public abstract partial class LibrarianJobStore
         var records = requests.Select(Create).ToArray();
         JobRecord? final = continuation is null ? null : Create(continuation);
         string workflowId = Guid.NewGuid().ToString("N");
-        string[] ids = records.Select(j => j.Id).Concat(final is null ? [] : new[] { final.Id }).ToArray();
+        var ids = new string[records.Length + (final is null ? 0 : 1)];
+        for (int i = 0; i < records.Length; i++) ids[i] = records[i].Id;
+        if (final is not null) ids[^1] = final.Id;
         string? key = idempotencyKey is null ? null : "batch:" + idempotencyKey;
         return Mutate(cancellationToken, async now =>
         {
             if (key is not null && await _workflowKeys.Get(key) is { } existing)
-                return new WorkflowSubmission(existing[0], existing.Skip(2).ToArray(), existing[1].Length == 0 ? null : existing[1]);
+                return new WorkflowSubmission(existing[0], existing[2..], existing[1].Length == 0 ? null : existing[1]);
             await _workflows.Set(workflowId, new(workflowId, ids, key is null ? [] : [key]));
             for (int i = 0; i < records.Length; i++)
             {
@@ -102,20 +104,20 @@ public abstract partial class LibrarianJobStore
             {
                 await _joins.Set(final.Id, new JoinState(records.Length));
                 await Insert(final with { WorkflowId = workflowId, State = JobState.Waiting,
-                    PredecessorIds = records.Select(j => j.Id).ToArray(), Condition = condition,
+                    PredecessorIds = ids[..^1], Condition = condition,
                     DelayAfterParent = (long)continuation!.Delay.TotalMilliseconds }, 0, now);
             }
             if (key is not null) await _workflowKeys.Set(key, [workflowId, final?.Id ?? "", ..ids]);
-            return new WorkflowSubmission(workflowId, ids.ToArray(), final?.Id);
+            return new WorkflowSubmission(workflowId, ids, final?.Id);
         });
     }
 
     private async Task AdvanceWorkflow(JobRecord parent, long now)
     {
         if (!Terminal(parent.State)) return;
-        var queue = new Queue<JobRecord>();
-        queue.Enqueue(parent);
-        while (queue.TryDequeue(out JobRecord? completed))
+        Queue<JobRecord>? queue = null;
+        JobRecord completed = parent;
+        do
         {
             var children = await _dependents.Get(completed.Id) ?? [];
             foreach (string childId in children)
@@ -125,8 +127,13 @@ public abstract partial class LibrarianJobStore
                 {
                     // Consume this parent's edge atomically. Adding a continuation to a retained
                     // terminal parent may call AdvanceWorkflow again.
-                    string[] edges = await _dependents.Get(completed.Id) ?? [];
-                    await _dependents.Set(completed.Id, edges.Where(edge => edge != childId).ToArray());
+                    if (children.Length == 1)
+                        await _dependents.Set(completed.Id, []);
+                    else
+                    {
+                        string[] edges = await _dependents.Get(completed.Id) ?? [];
+                        await _dependents.Set(completed.Id, edges.Where(edge => edge != childId).ToArray());
+                    }
                     join = new JoinState(join.Remaining - 1, join.Failed || completed.State == JobState.DeadLettered,
                         join.Cancelled || completed.State == JobState.Cancelled, join.Skipped || completed.DependencySkipped);
                     if (join.Remaining > 0)
@@ -163,10 +170,10 @@ public abstract partial class LibrarianJobStore
                     var skipped = child with { State = JobState.Cancelled, DependencySkipped = true,
                         CancelRequested = true, Version = child.Version + 1, Error = "Continuation condition was not met." };
                     await Save(skipped, now, child);
-                    queue.Enqueue(skipped);
+                    (queue ??= new Queue<JobRecord>()).Enqueue(skipped);
                 }
             }
-        }
+        } while (queue is not null && queue.TryDequeue(out completed!));
     }
 
     public Task<WorkflowView?> GetWorkflow(string jobId, CancellationToken cancellationToken = default)

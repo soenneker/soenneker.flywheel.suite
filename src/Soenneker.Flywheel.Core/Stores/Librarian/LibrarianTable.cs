@@ -203,6 +203,8 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         if (keys.Count == 0) return [];
         Touched = true;
         bool fresh = _ids.Count == 0;
+        _ids.EnsureCapacity(keys.Count);
+        _reads.EnsureCapacity(keys.Count);
         var ids = new string[keys.Count];
         for (int i = 0; i < keys.Count; i++)
             ids[i] = Id(keys[i]);
@@ -216,10 +218,10 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         }
         else
         {
-            var missing = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string>? missing = null;
             foreach (string id in ids)
-                if (!_writes.ContainsKey(id) && !_reads.ContainsKey(id)) missing.Add(id);
-            if (missing.Count > 0)
+                if (!_writes.ContainsKey(id) && !_reads.ContainsKey(id)) (missing ??= new(StringComparer.Ordinal)).Add(id);
+            if (missing is not null)
             {
                 string[] requested = missing.ToArray();
                 var container = await GetContainer().NoSync();

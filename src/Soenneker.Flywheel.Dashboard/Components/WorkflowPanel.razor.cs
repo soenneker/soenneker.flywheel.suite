@@ -13,6 +13,7 @@ public partial class WorkflowPanel
     [Inject] private IFlywheelDashboardConsumer Consumer { get; set; } = null!;
     [Inject] private DashboardNavigationOptions Navigation { get; set; } = null!;
     private WorkflowView? _workflow;
+    private readonly Dictionary<string, int> _stepNumbers = new(StringComparer.Ordinal);
     private string? _error, _loadedId;
     private bool _loading;
     private Task? _loop;
@@ -35,7 +36,15 @@ public partial class WorkflowPanel
             if (id != JobId) return;
             if (response.StatusCode == 404) { _workflow = null; _error = "Workflow is no longer retained."; return; }
             response.EnsureSucceeded();
-            _workflow = response.Value; _error = null;
+            _workflow = response.Value;
+            _error = null;
+            _stepNumbers.Clear();
+            if (_workflow is { } workflow)
+            {
+                _stepNumbers.EnsureCapacity(workflow.Steps.Count);
+                for (int i = 0; i < workflow.Steps.Count; i++)
+                    _stepNumbers.TryAdd(workflow.Steps[i].Id, i + 1);
+            }
         }
         catch (OperationCanceledException) when (IsCancellationRequested) { }
         catch (Exception) { _error = "Could not refresh the workflow. Displayed status may be out of date."; }
@@ -52,7 +61,7 @@ public partial class WorkflowPanel
         catch (OperationCanceledException) when (IsCancellationRequested) { }
     }
     private string JobLink(string id) => Navigation.Path($"jobs/{Uri.EscapeDataString(id)}");
-    private int StepNumber(string id) => _workflow?.Steps.ToList().FindIndex(s => s.Id == id) + 1 ?? 0;
+    private int StepNumber(string id) => _stepNumbers.GetValueOrDefault(id);
     private static string ConditionLabel(ContinuationCondition condition) => condition switch
     {
         ContinuationCondition.OnSuccess => "All succeeded",

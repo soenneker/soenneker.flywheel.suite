@@ -51,7 +51,7 @@ public sealed partial class FlywheelDashboardTests
         services.AddScoped(_ => new HttpClient(new DashboardBrowserTestHandler(app.GetTestServer().CreateHandler(), cookies)) { BaseAddress = new Uri("https://backend.example/") });
         services.AddScoped<ISignalRWebClients>(_ => new DashboardTestSignalRClients(() => new DashboardBrowserTestHandler(app.GetTestServer().CreateHandler(), cookies)));
         await using ServiceProvider provider = services.BuildServiceProvider();
-        using IServiceScope scope = provider.CreateScope();
+        await using AsyncServiceScope scope = provider.CreateAsyncScope();
         var consumer = scope.ServiceProvider.GetRequiredService<IFlywheelDashboardConsumer>();
 
         OperationResult<SearchResult> anonymous = await consumer.Search(cancellationToken: cancellationToken);

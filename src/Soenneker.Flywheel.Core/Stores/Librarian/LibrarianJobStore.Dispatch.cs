@@ -117,11 +117,19 @@ public abstract partial class LibrarianJobStore
                 .Where(candidate => jobNames is null || jobNames.Contains(candidate.Name))
                 .OrderBy(candidate => candidate.QueueRank).ThenByDescending(candidate => candidate.Priority).ThenBy(candidate => candidate.DueAt)
                 .ThenBy(candidate => candidate.Id, StringComparer.Ordinal).ToArray();
-            var turns = new Dictionary<string, long>(StringComparer.Ordinal);
-            foreach (string id in eligible.Where(candidate => candidate.PartitionId is not null).Select(candidate => candidate.PartitionId!).Distinct())
-                turns[id] = await _partitionTurns.Get(id);
-            // Keep method/priority positions and unkeyed ordering intact. Within each keyed method and
-            // priority, the least recently served partition goes first, then its oldest due job.
+            Dictionary<string, long>? turns = null;
+            foreach (DispatchCandidate candidate in eligible)
+            {
+                if (candidate.PartitionId is not { } id) continue;
+                turns ??= new(StringComparer.Ordinal);
+                if (turns.TryAdd(id, 0)) turns[id] = await _partitionTurns.Get(id);
+            }
+            if (turns is null)
+            {
+                foreach (DispatchCandidate candidate in eligible) yield return candidate;
+                yield break;
+            }
+
             var fair = eligible.Where(candidate => candidate.PartitionId is not null)
                 .GroupBy(candidate => (candidate.Name, candidate.Priority, candidate.QueueRank))
                 .ToDictionary(group => group.Key, group => new Queue<DispatchCandidate>(group.OrderBy(candidate => turns[candidate.PartitionId!])));

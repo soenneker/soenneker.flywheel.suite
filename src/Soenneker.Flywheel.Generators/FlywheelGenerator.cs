@@ -50,12 +50,16 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
     {
         IMethodSymbol[] valid = methods.Distinct(SymbolEqualityComparer.Default).OfType<IMethodSymbol>()
                                        .OrderBy(x => x.ToDisplayString()).ToArray();
-        string[] names = valid.Select(Name).ToArray();
-        var nameCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        var symbolCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var jobs = new AttributeData[valid.Length];
+        var names = new string[valid.Length];
+        var nameCounts = new Dictionary<string, int>(valid.Length, StringComparer.Ordinal);
+        var symbolCounts = new Dictionary<string, int>(valid.Length, StringComparer.Ordinal);
         var symbols = new string[valid.Length];
         for (var i = 0; i < valid.Length; i++)
         {
+            jobs[i] = valid[i].GetAttributes().First(static a => a.AttributeClass?.Name == "FlywheelJobAttribute" &&
+                a.AttributeClass.ToDisplayString() == "Soenneker.Flywheel.Core.Attributes.FlywheelJobAttribute");
+            names[i] = jobs[i].ConstructorArguments.FirstOrDefault().Value as string ?? "";
             nameCounts.TryGetValue(names[i], out int nameCount);
             nameCounts[names[i]] = nameCount + 1;
             string symbol = valid[i].ContainingType.Name + "_" + valid[i].Name;
@@ -69,6 +73,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
         var registrations = new StringBuilder();
         var schedulePreparation = new StringBuilder();
         var scheduleRegistrations = new StringBuilder();
+        var invoker = new StringBuilder(2048);
         var scheduleIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < valid.Length; i++)
         {
@@ -91,11 +96,9 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
             string payload = m.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             string symbol = symbols[i];
             if (symbolCounts[symbol] > 1)
-                symbol += "_" + string.Concat(Encoding.UTF8.GetBytes(m.ContainingType.ToDisplayString())
-                                                      .Select(b => b.ToString("x2")));
+                symbol += "_" + HexName(m.ContainingType.ToDisplayString());
             string literal = SymbolDisplay.FormatLiteral(name, true);
-            AttributeData jobAttribute = m.GetAttributes().First(a =>
-                a.AttributeClass?.ToDisplayString() == "Soenneker.Flywheel.Core.Attributes.FlywheelJobAttribute");
+            AttributeData jobAttribute = jobs[i];
             int maxConcurrency = NamedInt(jobAttribute, "MaxConcurrency");
             int rateLimit = NamedInt(jobAttribute, "RateLimit");
             int rateWindowSeconds = NamedInt(jobAttribute, "RateWindowSeconds", 60);
@@ -154,7 +157,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
                 }
             }
 
-            var invoker = new StringBuilder(header);
+            invoker.Clear().Append(header);
             invoker.Append("private sealed class Invoker").Append(i)
                    .Append(" : global::Soenneker.Flywheel.Core.Services.Abstract.IJobInvoker {\npublic string Name => ")
                    .Append(literal)
@@ -195,11 +198,18 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
         context.AddSource("FlywheelJobs.g.cs", sb.ToString());
     }
 
-    private static string Name(IMethodSymbol method) => method.GetAttributes()
-                                                              .First(x => x.AttributeClass?.ToDisplayString() ==
-                                                                          "Soenneker.Flywheel.Core.Attributes.FlywheelJobAttribute")
-                                                              .ConstructorArguments.FirstOrDefault().Value as string ??
-                                                        "";
+    private static string HexName(string name)
+    {
+        const string digits = "0123456789abcdef";
+        byte[] bytes = Encoding.UTF8.GetBytes(name);
+        var hex = new char[bytes.Length * 2];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            hex[2 * i] = digits[bytes[i] >> 4];
+            hex[2 * i + 1] = digits[bytes[i] & 15];
+        }
+        return new string(hex);
+    }
 
     private static int NamedInt(AttributeData attribute, string name, int defaultValue = 0)
     {
@@ -224,7 +234,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
         {
             foreach (INamedTypeSymbol contract in method.ContainingType.AllInterfaces)
             {
-                IMethodSymbol? member = contract.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(candidate =>
+                IMethodSymbol? member = contract.GetMembers(method.Name).OfType<IMethodSymbol>().FirstOrDefault(candidate =>
                     SymbolEqualityComparer.Default.Equals(
                         method.ContainingType.FindImplementationForInterfaceMember(candidate), method));
                 if (member is null)
@@ -246,11 +256,12 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
             // Invalid user documentation must not prevent job generation.
         }
 
+        string commentId = method.GetDocumentationCommentId()!;
         summary ??= new XElement("summary", "Queues ",
-            new XElement("see", new XAttribute("cref", method.GetDocumentationCommentId()!)), ".");
+            new XElement("see", new XAttribute("cref", commentId)), ".");
         var remarks = new XElement("remarks", new XElement("para", "Job name: ", new XElement("c", name), "."),
             new XElement("para", "Handler: ",
-                new XElement("see", new XAttribute("cref", method.GetDocumentationCommentId()!)), "."),
+                new XElement("see", new XAttribute("cref", commentId)), "."),
             new XElement("para", "Payload: ", new XElement("c", method.Parameters[0].Type.ToDisplayString()), "."),
             new XElement("para",
                 "Pass this definition to IJobClient.Enqueue, Schedule, Recurring, or Cron. Use With(payload) to prepare a Chain step."));
@@ -266,7 +277,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
                                                     m.ContainingType.ContainingType is null &&
                                                     m.ContainingType.DeclaredAccessibility == Accessibility.Public &&
                                                     m.Parameters.Length == 2 &&
-                                                    m.Parameters.All(x => x.RefKind == RefKind.None) &&
+                                                    m.Parameters[0].RefKind == RefKind.None && m.Parameters[1].RefKind == RefKind.None &&
                                                     m.Parameters[0].Type.TypeKind is not (TypeKind.Pointer
                                                         or TypeKind.FunctionPointer or TypeKind.TypeParameter) &&
                                                     !m.Parameters[0].Type.IsRefLikeType &&

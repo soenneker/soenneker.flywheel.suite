@@ -174,8 +174,15 @@ public static class FlywheelDashboardRegistrar
         var policy = app.ApplicationServices.GetRequiredService<DashboardOriginPolicy>();
         var dashboard = app.ApplicationServices.GetRequiredService<DashboardOptions>();
         string prefix = dashboard.EnginePath.TrimEnd('/');
-        string[] paths = ["csrf", "login", "logout", "user", "jobs", "servers", "hub"];
-        return app.UseWhen(context => paths.Any(path => context.Request.Path.StartsWithSegments($"{prefix}/{path}")), branch =>
+        PathString[] paths = [$"{prefix}/csrf", $"{prefix}/login", $"{prefix}/logout", $"{prefix}/user",
+            $"{prefix}/jobs", $"{prefix}/servers", $"{prefix}/hub"];
+        return app.UseWhen(context =>
+        {
+            PathString requestPath = context.Request.Path;
+            foreach (PathString path in paths)
+                if (requestPath.StartsWithSegments(path)) return true;
+            return false;
+        }, branch =>
         {
             branch.Use(async (context, next) =>
             {
