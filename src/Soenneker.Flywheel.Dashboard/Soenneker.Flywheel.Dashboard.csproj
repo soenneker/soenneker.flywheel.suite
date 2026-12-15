@@ -55,7 +55,7 @@
         <PackageReference Include="Soenneker.Extensions.HttpResponseMessage" Version="11.0.2766" />
         <ProjectReference Include="../Soenneker.Flywheel.Communication/Soenneker.Flywheel.Communication.csproj" />
         <PackageReference Include="Soenneker.Quark.Gen.Tailwind.Manifest" Version="11.0.408" PrivateAssets="all" />
-        <PackageReference Include="Soenneker.SignalR.Web.Clients" Version="11.0.1587" />
+        <PackageReference Include="Soenneker.SignalR.Web.Clients" Version="11.0.1589" />
         <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.143" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.388" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide.Abstractions" Version="11.0.40" />
