@@ -26,6 +26,6 @@
         <ProjectReference Include="$(LocalQuarkProject)" Condition="'$(UseLocalQuarkProject)' == 'true'" />
         <PackageReference Include="Soenneker.Quark.Gen.Tailwind" Version="11.0.418" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.143" />
-        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.388" PrivateAssets="all" />
+        <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.389" PrivateAssets="all" />
     </ItemGroup>
 </Project>
