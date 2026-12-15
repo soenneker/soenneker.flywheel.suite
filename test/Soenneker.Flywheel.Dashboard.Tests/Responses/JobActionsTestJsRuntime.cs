@@ -7,9 +7,8 @@ internal sealed class JobActionsTestJsRuntime : IJSRuntime, IJSObjectReference
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
         ValueTask.FromResult(typeof(TValue) == typeof(IJSObjectReference) ? (TValue)(object)this : default!);
 
-
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) =>
-        ValueTask.FromResult(typeof(TValue) == typeof(IJSObjectReference) ? (TValue)(object)this : default!);
+        InvokeAsync<TValue>(identifier, args);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
