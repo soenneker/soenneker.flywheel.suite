@@ -43,11 +43,14 @@ public sealed partial class RuntimeTests
     [Arguments(true)]
     public async ValueTask LeaseLossCancelsHandlerAndPreventsCommit(bool stalledRenewal, CancellationToken cancellationToken)
     {
-        var store = new StubStore { Status = Communication.Enums.LeaseStatus.Lost, StalledRenewal = stalledRenewal };
-        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
         var invoker = new WaitingInvoker();
+        var store = new StubStore
+        {
+            Status = LeaseStatus.Lost, StalledRenewal = stalledRenewal, HandlerStarted = invoker.Started, HandlerTimeout = TimeSpan.FromSeconds(5)
+        };
+        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
         var executor = new JobExecutor(store, services.GetRequiredService<IServiceScopeFactory>(), [invoker],
-            new FlywheelOptions { LeaseDuration = TimeSpan.FromMilliseconds(90) }, NullLogger<JobExecutor>.Instance);
+            new FlywheelOptions { LeaseDuration = TimeSpan.FromMilliseconds(600) }, NullLogger<JobExecutor>.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await executor.RunOnce(deadline.Token);
         if (!invoker.Cancelled || store.Commits != 0) throw new Exception("Lease loss did not prevent commit");
@@ -71,16 +74,21 @@ public sealed partial class RuntimeTests
     [Test]
     public async ValueTask DiagnosticFailureDoesNotPreventLeaseLossCancellation(CancellationToken cancellationToken)
     {
-        var store = new StubStore { Status = Communication.Enums.LeaseStatus.Lost, FailDiagnostics = true };
-        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
         var invoker = new WaitingInvoker();
+        var store = new StubStore
+        {
+            Status = LeaseStatus.Lost, FailDiagnostics = true, HandlerStarted = invoker.Started, HandlerTimeout = TimeSpan.FromSeconds(5)
+        };
+        await using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
         var executor = new JobExecutor(store, services.GetRequiredService<IServiceScopeFactory>(), [invoker],
-            new FlywheelOptions { LeaseDuration = TimeSpan.FromMilliseconds(90) }, NullLogger<JobExecutor>.Instance);
+            new FlywheelOptions { LeaseDuration = TimeSpan.FromMilliseconds(600) }, NullLogger<JobExecutor>.Instance);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         await executor.RunOnce(deadline.Token);
-        if (!invoker.Cancelled || store.Commits != 0 || store.LeaseLossReason is null)
-            throw new Exception("Diagnostic storage failure changed lease loss handling.");
+        if (!invoker.Cancelled) throw new Exception("The handler did not observe cancellation.");
+        if (store.Commits != 0) throw new Exception("The worker committed after lease loss.");
+        if (store.LeaseLossReason?.Contains("Storage rejected renewal", StringComparison.Ordinal) != true)
+            throw new Exception($"Expected a rejected renewal diagnostic, got {store.LeaseLossReason ?? "none"}.");
     }
 
     [Test]

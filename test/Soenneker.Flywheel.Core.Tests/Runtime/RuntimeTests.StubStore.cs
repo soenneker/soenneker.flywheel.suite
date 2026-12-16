@@ -16,6 +16,7 @@ public sealed partial class RuntimeTests
     {
         private readonly Channel<JobChange> _changes = Channel.CreateUnbounded<JobChange>();
         public Communication.Enums.LeaseStatus Status;
+        public Task HandlerStarted = Task.CompletedTask;
         public bool StalledRenewal;
         public bool FailFirstRenewal;
         public TimeSpan HandlerTimeout = TimeSpan.FromMilliseconds(150);
@@ -46,10 +47,12 @@ public sealed partial class RuntimeTests
         public Task<JobLease?> Claim(string owner, TimeSpan duration, CancellationToken cancellationToken = default) =>
             Task.FromResult<JobLease?>(new JobLease(new JobRecord { Id = "one", Name = "test", Payload = "{}", Attempt = 1,
                 Policy = new JobPolicy { Timeout = HandlerTimeout } }, "token", 1));
-        public Task<Communication.Enums.LeaseStatus> Renew(JobLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
+        public async Task<Communication.Enums.LeaseStatus> Renew(JobLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
         {
             if (Interlocked.Increment(ref RenewalAttempts) == 1 && FailFirstRenewal) throw new TimeoutException();
-            return StalledRenewal ? new TaskCompletionSource<Communication.Enums.LeaseStatus>().Task : Task.FromResult(Status);
+            await HandlerStarted.WaitAsync(cancellationToken);
+            if (StalledRenewal) await Task.Delay(Timeout.Infinite, CancellationToken.None);
+            return Status;
         }
         public Task<bool> Finish(JobLease lease, Communication.Enums.JobOutcome outcome, string? error, TimeSpan retryDelay, CancellationToken cancellationToken = default)
         { Commits++; Error = error; Outcome = outcome; return Task.FromResult(true); }
