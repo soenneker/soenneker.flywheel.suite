@@ -46,7 +46,7 @@
     <ItemGroup>
         <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.55" />
         <PackageReference Include="Soenneker.Lepton.Suite" Version="11.0.194" />
-        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1937" Condition="'$(UseLocalQuarkProject)' != 'true'" />
+        <PackageReference Include="Soenneker.Quark.Suite" Version="11.0.1938" Condition="'$(UseLocalQuarkProject)' != 'true'" />
         <ProjectReference Include="$(LocalQuarkProject)" Condition="'$(UseLocalQuarkProject)' == 'true'" />
         <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" />
         <PackageReference Include="Soenneker.Blazor.Consumers.Core" Version="11.0.916" />
@@ -56,7 +56,7 @@
         <ProjectReference Include="../Soenneker.Flywheel.Communication/Soenneker.Flywheel.Communication.csproj" />
         <PackageReference Include="Soenneker.Quark.Gen.Tailwind.Manifest" Version="11.0.420" PrivateAssets="all" />
         <PackageReference Include="Soenneker.SignalR.Web.Clients" Version="11.0.1590" />
-        <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.144" />
+        <PackageReference Include="Soenneker.Lucide.Icons" Version="11.0.145" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide" Version="11.0.395" PrivateAssets="all" />
         <PackageReference Include="Soenneker.Quark.Gen.Lucide.Abstractions" Version="11.0.40" />
     </ItemGroup>
