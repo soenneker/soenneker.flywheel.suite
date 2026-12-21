@@ -237,8 +237,8 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
             if (Session.ClaimPending is null && pending != await _jobs.Count("state", JobState.Scheduled.Value))
                 throw new InvalidDataException("Required dispatch metadata is missing or inconsistent.");
             if (pending == 0) return null;
-            var blocked = new HashSet<string>(StringComparer.Ordinal);
-            var blockedPartitions = new HashSet<string>(StringComparer.Ordinal);
+            var blocked = Session.BlockedMethods ??= new HashSet<string>(StringComparer.Ordinal);
+            var blockedPartitions = Session.BlockedPartitions ??= new HashSet<string>(StringComparer.Ordinal);
             await foreach (DispatchCandidate candidate in Candidates(now, applicationVersion, owner, jobNames, blocked, blockedPartitions, pending))
             {
                 if (blocked.Contains(candidate.Name)) continue;
@@ -252,7 +252,7 @@ public abstract partial class LibrarianJobStore : IJobStore, IWorkerJobStore, IJ
                     _lastAdmittedMethod = null;
                 }
                 MethodPolicy? configured = await _policies.Get(candidate.Name);
-                if (configured?.Pools is { Length: > 0 } pools ? !pools.Contains(pool, StringComparer.Ordinal) : pool != "default")
+                if (configured?.Pools is { Length: > 0 } pools ? Array.IndexOf(pools, pool) < 0 : pool != "default")
                 {
                     blocked.Add(candidate.Name);
                     continue;

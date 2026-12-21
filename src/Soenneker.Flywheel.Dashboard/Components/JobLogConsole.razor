@@ -73,9 +73,12 @@
 
     private void RefreshEntries()
     {
-        _filteredEntries = _entries.Where(entry => string.IsNullOrWhiteSpace(_filter) ||
-            $"{FormatEntry(entry)} {entry.Category} Attempt {entry.Attempt}".Contains(_filter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-        _keys = _filteredEntries.Select(entry => entry.Id).ToArray();
+        string? filter = _filter?.Trim();
+        // Incoming updates replace the list, so the unfiltered view can share this snapshot.
+        _filteredEntries = string.IsNullOrEmpty(filter) ? _entries : _entries.FindAll(entry =>
+            $"{FormatEntry(entry)} {entry.Category} Attempt {entry.Attempt}".Contains(filter, StringComparison.OrdinalIgnoreCase));
+        _keys = new string[_filteredEntries.Count];
+        for (int i = 0; i < _keys.Length; i++) _keys[i] = _filteredEntries[i].Id;
     }
 
     private async Task LoadOlder()

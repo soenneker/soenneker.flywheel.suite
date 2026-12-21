@@ -99,6 +99,8 @@ internal sealed partial class RedisStoreReader
         """;
 
     private static readonly string RunningIndex = RedisIndexValue.Encode(JobState.Running.Value);
+    private static readonly RedisValue RunningMinimum = "[" + RunningIndex + "!";
+    private static readonly RedisValue RunningMaximum = "[" + RunningIndex + "!~";
     private RedisKey[]? _activityKeys;
 
     internal async ValueTask<LibrarianActivitySnapshot?> Activity(string queuedThrough, long liveThrough, string? sampleId, string? idleId,
@@ -122,9 +124,18 @@ internal sealed partial class RedisStoreReader
         }
         IDatabase store = await database(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        RedisResult reply = await store.ScriptEvaluateAsync(ActivityScript, keys,
-            [Bounds[0], Bounds[1], "[" + RunningIndex + "!", "[" + RunningIndex + "!~", StringMinimum,
-             "[" + RedisIndexValue.Encode(queuedThrough) + "!~", Upper(liveThrough), .. controls.Skip(1).Select(ControlField)]).WaitAsync(token).ConfigureAwait(false);
+        // The first control is the format key, which is already checked by the script.
+        var args = new RedisValue[7 + Math.Max(0, controls.Length - 1)];
+        args[0] = Bounds[0];
+        args[1] = Bounds[1];
+        args[2] = RunningMinimum;
+        args[3] = RunningMaximum;
+        args[4] = StringMinimum;
+        args[5] = "[" + RedisIndexValue.Encode(queuedThrough) + "!~";
+        args[6] = Upper(liveThrough);
+        for (int i = 1; i < controls.Length; i++) args[6 + i] = ControlField(controls[i]);
+
+        RedisResult reply = await store.ScriptEvaluateAsync(ActivityScript, keys, args).WaitAsync(token).ConfigureAwait(false);
         if (reply.IsNull) return null;
         var parts = (RedisResult[])reply!;
         long pending = (long)parts[0];

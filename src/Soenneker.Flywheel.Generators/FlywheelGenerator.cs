@@ -103,10 +103,15 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
             int rateLimit = NamedInt(jobAttribute, "RateLimit");
             int rateWindowSeconds = NamedInt(jobAttribute, "RateWindowSeconds", 60);
             string? description = NamedString(jobAttribute, "Description");
-            TypedConstant poolArgument = jobAttribute.NamedArguments.FirstOrDefault(a => a.Key == "Pools").Value;
-            string?[] pools = poolArgument.Kind == TypedConstantKind.Array && !poolArgument.IsNull
-                ? poolArgument.Values.Select(value => value.Value as string).ToArray() : Array.Empty<string?>();
-            if (pools.Any(pool => string.IsNullOrWhiteSpace(pool) || pool!.Length > 200) ||
+            ImmutableArray<TypedConstant> pools = ImmutableArray<TypedConstant>.Empty;
+            foreach (var argument in jobAttribute.NamedArguments)
+            {
+                if (argument.Key != "Pools") continue;
+                if (argument.Value.Kind == TypedConstantKind.Array && !argument.Value.IsNull)
+                    pools = argument.Value.Values;
+                break;
+            }
+            if (pools.Any(static pool => pool.Value is not string value || string.IsNullOrWhiteSpace(value) || value.Length > 200) ||
                 description?.Length > 500 || maxConcurrency < 0 || rateLimit < 0 || rateWindowSeconds is < 1 or > 31_536_000)
             {
                 context.ReportDiagnostic(Diagnostic.Create(_policy, m.Locations.FirstOrDefault(), name));
@@ -163,12 +168,18 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
                    .Append(literal)
                    .Append(";\n");
             if (maxConcurrency != 0 || rateLimit != 0 || pools.Length != 0)
+            {
                 invoker.Append("public global::Soenneker.Flywheel.Communication.Dtos.MethodPolicy Policy { get; } = new() { MaxConcurrency = ")
                        .Append(maxConcurrency == 0 ? "null" : maxConcurrency.ToString())
                        .Append(", RateLimit = ").Append(rateLimit == 0 ? "null" : rateLimit.ToString())
-                       .Append(", RateWindow = global::System.TimeSpan.FromSeconds(").Append(rateWindowSeconds).Append("), Pools = new string[] { ")
-                       .Append(string.Join(", ", pools.Select(pool => SymbolDisplay.FormatLiteral(pool!, true))))
-                       .Append(" } };\n");
+                       .Append(", RateWindow = global::System.TimeSpan.FromSeconds(").Append(rateWindowSeconds).Append("), Pools = new string[] { ");
+                for (int pool = 0; pool < pools.Length; pool++)
+                {
+                    if (pool != 0) invoker.Append(", ");
+                    invoker.Append(SymbolDisplay.FormatLiteral((string)pools[pool].Value!, true));
+                }
+                invoker.Append(" } };\n");
+            }
             invoker.Append(
                        "public async global::System.Threading.Tasks.Task Invoke(global::System.IServiceProvider services, string payload, global::System.Threading.CancellationToken ct) {\n")
                    .Append(

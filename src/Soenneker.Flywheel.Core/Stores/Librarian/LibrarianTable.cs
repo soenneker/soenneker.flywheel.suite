@@ -288,7 +288,7 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
             if (raw is null) continue;
             using var json = JsonDocument.Parse(raw);
             if (json.RootElement.GetProperty("value").TryGetProperty(field, out var element) &&
-                element.ValueKind == JsonValueKind.String && element.GetString() == value) return Decode(raw).Value;
+                element.ValueKind == JsonValueKind.String && element.ValueEquals(value)) return Decode(raw).Value;
         }
         return default;
     }
@@ -302,13 +302,14 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
         // Staged writes can hide at most this many persisted matches. One extra match proves existence.
         var page = await container.FindByIndex<LibrarianEntry<TKey, TValue>>(path, value, take: _writes.Count + 1,
             cancellationToken: _token).NoSync();
-        if (page.Items.Any(entry => !_writes.ContainsKey(Id(entry.Key)))) return true;
+        for (int i = 0; i < page.Items.Count; i++)
+            if (!_writes.ContainsKey(Id(page.Items[i].Key))) return true;
         foreach (string? raw in _writes.Values)
         {
             if (raw is null) continue;
             using var json = JsonDocument.Parse(raw);
             if (json.RootElement.GetProperty("value").TryGetProperty(field, out var element) &&
-                element.ValueKind == JsonValueKind.String && element.GetString() == value) return true;
+                element.ValueKind == JsonValueKind.String && element.ValueEquals(value)) return true;
         }
         return false;
     }
@@ -329,19 +330,19 @@ internal sealed class LibrarianTable<TKey, TValue>(string name, bool immutableVa
             if (!_writes.ContainsKey(Id(entry.Key))) result.Add(entry);
         }
         using var expected = System.Text.Json.JsonDocument.Parse(JsonUtil.Serialize(value, LibraryJsonContext.Get<object?>())!);
-        string[] segments = path.Split('.');
         foreach (string? raw in _writes.Values)
             if (raw is not null)
             {
                 using var json = System.Text.Json.JsonDocument.Parse(raw);
                 var element = json.RootElement;
-                foreach (string part in segments) element = element.GetProperty(part);
+                foreach (Range range in path.AsSpan().Split('.'))
+                    element = element.GetProperty(path.AsSpan()[range]);
                 if (System.Text.Json.JsonElement.DeepEquals(element, expected.RootElement)) result.Add(Decode(raw));
             }
         return result;
     }
 
-    public async ValueTask<List<TKey>> GetKeys() => (await GetAll().NoSync()).Select(p => p.Key).ToList();
+    public async ValueTask<List<TKey>> GetKeys() => (await GetAll().NoSync()).ConvertAll(static p => p.Key);
     public async ValueTask<List<TValue>> GetValues()
     {
         Touched = true; _scanned = true;

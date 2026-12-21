@@ -19,6 +19,9 @@ internal sealed class LibrarianSession
     internal List<LibrarianWrite> Writes = [];
     internal List<LibrarianCondition> Conditions = [];
     internal HashSet<JobChange> Changes = [];
+    internal HashSet<string>? BlockedMethods;
+    internal HashSet<string>? BlockedPartitions;
+
     internal void ResetBatch()
     {
         if (Writes.Capacity > 256) Writes = [];
@@ -27,6 +30,10 @@ internal sealed class LibrarianSession
         else Conditions.Clear();
         if (Changes.Capacity > 256) Changes = [];
         else Changes.Clear();
+        if (BlockedMethods is { Capacity: > 256 }) BlockedMethods = null;
+        else BlockedMethods?.Clear();
+        if (BlockedPartitions is { Capacity: > 256 }) BlockedPartitions = null;
+        else BlockedPartitions?.Clear();
     }
 
     internal string? FeedKey;

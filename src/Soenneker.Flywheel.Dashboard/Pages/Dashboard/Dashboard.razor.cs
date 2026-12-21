@@ -156,7 +156,12 @@ public partial class Dashboard
         "Queued / scheduled" => ["Queued", "Scheduled"],
         _ => [name]
     };
-    private bool IsActivitySeriesHidden(string name) => SeriesStates(name).All(_hiddenActivitySeries.Contains);
+    private bool IsActivitySeriesHidden(string name) => name switch
+    {
+        "Queued / scheduled" => _hiddenActivitySeries.Contains("Queued") && _hiddenActivitySeries.Contains("Scheduled"),
+        "Failed" => _hiddenActivitySeries.Contains("DeadLettered"),
+        _ => _hiddenActivitySeries.Contains(name)
+    };
     private string ExcludedStates => string.Join(',', _hiddenActivitySeries);
     private string ActivitySeriesColor(ChartSeries series) => series.Color ?? JobStatusColors.Accent(SeriesStates(series.Name)[0]);
     private IReadOnlyList<ChartSeries>? _visibleActivitySource;
@@ -499,13 +504,37 @@ public partial class Dashboard
     {
         _historyPoints = null;
         _historyError = null;
-        _activityXValues = points.Select(p => (double)p.Timestamp).ToArray();
-        string[] states = ["Scheduled", "Running", "Succeeded", "DeadLettered", "Cancelled", "Waiting", "Queued"];
-        double[][] values = [points.Select(p => (double)p.Scheduled).ToArray(), points.Select(p => (double)p.Running).ToArray(),
-            points.Select(p => (double)p.Succeeded).ToArray(), points.Select(p => (double)p.DeadLettered).ToArray(),
-            points.Select(p => (double)p.Cancelled).ToArray(), points.Select(p => (double)p.Waiting).ToArray(), points.Select(p => (double)p.Queued).ToArray()];
-        _activitySeries = states.Select((state, i) => new ChartSeries(state == "DeadLettered" ? "Failed" : state, values[i])
-            { Color = JobStatusColors.Accent(state) }).ToArray();
+        int count = points.Count;
+        _activityXValues = new double[count];
+        var scheduled = new double[count];
+        var running = new double[count];
+        var succeeded = new double[count];
+        var failed = new double[count];
+        var cancelled = new double[count];
+        var waiting = new double[count];
+        var queued = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            JobHistoryPoint point = points[i];
+            _activityXValues[i] = point.Timestamp;
+            scheduled[i] = point.Scheduled;
+            running[i] = point.Running;
+            succeeded[i] = point.Succeeded;
+            failed[i] = point.DeadLettered;
+            cancelled[i] = point.Cancelled;
+            waiting[i] = point.Waiting;
+            queued[i] = point.Queued;
+        }
+
+        _activitySeries =
+        [
+            Series("Scheduled", scheduled), Series("Running", running), Series("Succeeded", succeeded),
+            Series("DeadLettered", failed), Series("Cancelled", cancelled), Series("Waiting", waiting), Series("Queued", queued)
+        ];
+
+        static ChartSeries Series(string state, double[] values) =>
+            new(state == "DeadLettered" ? "Failed" : state, values) { Color = JobStatusColors.Accent(state) };
+
         _activityVersion++;
     }
 
@@ -514,7 +543,14 @@ public partial class Dashboard
     {
         _historyError = null;
         if (_historyPoints is not null && _historyPoints.SequenceEqual(points)) return;
-        _activityTotals = [points.Sum(p => (double)p.Scheduled), points.Sum(p => (double)p.Succeeded), points.Sum(p => (double)p.DeadLettered)];
+        double scheduled = 0, succeeded = 0, failed = 0;
+        foreach (JobHistoryPoint point in points)
+        {
+            scheduled += point.Scheduled;
+            succeeded += point.Succeeded;
+            failed += point.DeadLettered;
+        }
+        _activityTotals = [scheduled, succeeded, failed];
         ActivityTotals.Update(_activityTotals);
         ApplySearchHistory(points);
         _historyPoints = points;

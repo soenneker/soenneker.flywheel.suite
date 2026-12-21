@@ -34,10 +34,25 @@ public abstract partial class LibrarianJobStore
     private async ValueTask<JobRecord> WithPayload(JobRecord job) => job.Payload.Length != 0 ? job :
         job with { Payload = await _payloads.Get(job.Id) ?? throw new InvalidDataException("Missing immutable job payload.") };
 
-    private static async Task<JobRecord[]> WithPayloads(JobRecord[] jobs, LibrarianTable<string, string> payloads)
+    private static ValueTask<JobRecord[]> WithPayloads(IReadOnlyList<LibrarianEntry<string, JobRecord>> page, LibrarianTable<string, string> payloads)
     {
-        string[] ids = jobs.Where(job => job.Payload.Length == 0).Select(job => job.Id).ToArray();
-        if (ids.Length == 0) return jobs;
+        if (page.Count == 0) return new(Array.Empty<JobRecord>());
+        var jobs = new JobRecord[page.Count];
+        for (int i = 0; i < jobs.Length; i++) jobs[i] = page[i].Value;
+        return WithPayloads(jobs, payloads);
+    }
+
+    private static async ValueTask<JobRecord[]> WithPayloads(JobRecord[] jobs, LibrarianTable<string, string> payloads)
+    {
+        int missing = 0;
+        foreach (JobRecord job in jobs)
+            if (job.Payload.Length == 0) missing++;
+        if (missing == 0) return jobs;
+
+        var ids = new string[missing];
+        int next = 0;
+        foreach (JobRecord job in jobs)
+            if (job.Payload.Length == 0) ids[next++] = job.Id;
         string?[] values = await payloads.GetMany<string>(ids);
         int index = 0;
         for (int i = 0; i < jobs.Length; i++)
@@ -50,14 +65,14 @@ public abstract partial class LibrarianJobStore
     {
         ValidatePage(offset, count);
         return ReadSnapshot<IReadOnlyList<JobRecord>>(cancellationToken, async _ =>
-            await WithPayloads((await _jobs.Range("order", minimum: "", skip: offset, take: count)).Select(e => e.Value).ToArray(), _payloads), controlIds: JobsControls, needsTime: false);
+            await WithPayloads(await _jobs.Range("order", minimum: "", skip: offset, take: count), _payloads), controlIds: JobsControls, needsTime: false);
     }
 
     public Task<IReadOnlyList<JobRecord>> ListScheduled(int count = 50, CancellationToken cancellationToken = default)
     {
         ValidatePage(0, count);
         return ReadSnapshot<IReadOnlyList<JobRecord>>(cancellationToken, async _ =>
-            await WithPayloads((await _jobs.Range("scheduledOrder", minimum: "", take: count)).Select(e => e.Value).ToArray(), _payloads), controlIds: JobsControls, needsTime: false);
+            await WithPayloads(await _jobs.Range("scheduledOrder", minimum: "", take: count), _payloads), controlIds: JobsControls, needsTime: false);
     }
 
     private static string ValidateQuery(string? query)
@@ -105,7 +120,7 @@ public abstract partial class LibrarianJobStore
                 if (await table.CountRange("boardOrder", minimum: "") == countAll)
                 {
                     var page = await table.Range<JobRecord>("boardOrder", minimum: "", skip: offset, take: count);
-                    return new JobSearchResult(await WithPayloads(page.Select(entry => entry.Value).ToArray(), payloads), countAll);
+                    return new JobSearchResult(await WithPayloads(page, payloads), countAll);
                 }
             }
             int limit = offset + count;
@@ -119,9 +134,19 @@ public abstract partial class LibrarianJobStore
                 if (group.Count < limit) group.Add(job.Id);
                 total++;
             }
-            string[] ids = runningIds.Concat(otherIds).Skip(offset).Take(count).ToArray();
+            int length = Math.Clamp(total - offset, 0, count);
+            if (length == 0) return new JobSearchResult([], total);
+
+            var ids = new string[length];
+            int running = Math.Clamp(runningIds.Count - offset, 0, length);
+            if (running > 0) runningIds.CopyTo(offset, ids, 0, running);
+            if (running < length) otherIds.CopyTo(Math.Max(0, offset - runningIds.Count), ids, running, length - running);
             JobRecord?[] records = await table.GetMany<JobRecord>(ids);
-            return new JobSearchResult(await WithPayloads(records.OfType<JobRecord>().ToArray(), payloads), total);
+            int found = 0;
+            foreach (JobRecord? record in records)
+                if (record is not null) records[found++] = record;
+            if (found != records.Length) Array.Resize(ref records, found);
+            return new JobSearchResult(await WithPayloads(records!, payloads), total);
         });
     }
     public Task<IReadOnlyList<JobHistoryPoint>> GetSearchHistory(string? query, DateTimeOffset? startAt, DateTimeOffset? endAt,

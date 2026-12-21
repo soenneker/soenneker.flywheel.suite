@@ -111,12 +111,24 @@ public abstract partial class LibrarianJobStore
         if (!ordered)
         {
             var entries = await _dispatch.Range("value.dueAt", maximum: now);
-            DispatchCandidate[] eligible = entries.Select(entry => entry.Value)
-                .Where(candidate => candidate.ApplicationVersion is null || candidate.ApplicationVersion == version)
-                .Where(candidate => candidate.TargetNodeId is null || candidate.TargetNodeId == owner)
-                .Where(candidate => jobNames is null || jobNames.Contains(candidate.Name))
-                .OrderBy(candidate => candidate.QueueRank).ThenByDescending(candidate => candidate.Priority).ThenBy(candidate => candidate.DueAt)
-                .ThenBy(candidate => candidate.Id, StringComparer.Ordinal).ToArray();
+            var eligible = new List<DispatchCandidate>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                DispatchCandidate candidate = entries[i].Value;
+                if ((candidate.ApplicationVersion is null || candidate.ApplicationVersion == version) &&
+                    (candidate.TargetNodeId is null || candidate.TargetNodeId == owner) &&
+                    (jobNames is null || jobNames.Contains(candidate.Name)))
+                    eligible.Add(candidate);
+            }
+
+            // Job IDs are unique and provide the final tie-breaker for the legacy index.
+            eligible.Sort(static (a, b) =>
+            {
+                int order = a.QueueRank.CompareTo(b.QueueRank);
+                if (order == 0) order = b.Priority.CompareTo(a.Priority);
+                if (order == 0) order = a.DueAt.CompareTo(b.DueAt);
+                return order != 0 ? order : string.CompareOrdinal(a.Id, b.Id);
+            });
             Dictionary<string, long>? turns = null;
             foreach (DispatchCandidate candidate in eligible)
             {
@@ -187,9 +199,9 @@ public abstract partial class LibrarianJobStore
                     // Check the due-time index before walking an entirely delayed backlog.
                     if (offset == 0 && pending > 1 && page.Count != 0 && page[0].Value.DueAt > now &&
                         await _dispatch.CountRange("value.dueAt", maximum: now) == 0) yield break;
-                    foreach (var entry in page)
+                    for (int i = 0; i < page.Count; i++)
                     {
-                        DispatchCandidate candidate = entry.Value;
+                        DispatchCandidate candidate = page[i].Value;
                         if (first is not null && (candidate.Priority != first.Priority || candidate.QueueRank != first.QueueRank))
                         {
                             groupComplete = true;

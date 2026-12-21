@@ -29,6 +29,30 @@ public sealed class MemoryJobStoreTests
     }
 
     [Test]
+    public async ValueTask SearchPagesAcrossRunningAndQueuedJobs(CancellationToken cancellationToken)
+    {
+        var clock = new Clock();
+        await using var store = new MemoryJobStore(new FlywheelMemoryOptions(), clock);
+        for (int i = 0; i < 5; i++)
+        {
+            await store.Enqueue(Request("invoice") with { Payload = i.ToString() }, cancellationToken: cancellationToken);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+        for (int i = 0; i < 2; i++)
+            Check(await store.Claim("node", TimeSpan.FromMinutes(1), cancellationToken: cancellationToken) is not null, "Missing lease.");
+
+        JobSearchResult all = await store.Search("invoice", cancellationToken: cancellationToken);
+        Check(all.Items.Count == 5 && all.Items[1].State == JobState.Running && all.Items[2].State == JobState.Scheduled,
+            "Expected two running jobs before the queued jobs.");
+        for (int offset = 0; offset <= 6; offset++)
+        {
+            JobSearchResult page = await store.Search("invoice", offset, 3, cancellationToken);
+            Check(page.TotalCount == 5 && page.Items.Select(job => (job.Id, job.Payload))
+                .SequenceEqual(all.Items.Skip(offset).Take(3).Select(job => (job.Id, job.Payload))), "Search page lost order or payload.");
+        }
+    }
+
+    [Test]
     public async ValueTask RecurringProjectionPreservesStatusAndStoredPayload(CancellationToken cancellationToken)
     {
         var clock = new Clock();
