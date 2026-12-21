@@ -8,7 +8,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="TUnit" Version="1.95.8" />
+    <PackageReference Include="TUnit" Version="1.95.9" />
     <ProjectReference Include="../../src/Soenneker.Flywheel.Postgres/Soenneker.Flywheel.Postgres.csproj" />
   </ItemGroup>
 </Project>
