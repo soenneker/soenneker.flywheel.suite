@@ -101,6 +101,18 @@ public abstract partial class LibrarianJobStore
         return count;
     }
 
+    private static bool EqualPartitionTurns(Dictionary<string, long> turns)
+    {
+        if (turns.Count <= 1) return true;
+
+        var values = turns.GetEnumerator();
+        values.MoveNext();
+        long first = values.Current.Value;
+        while (values.MoveNext())
+            if (values.Current.Value != first) return false;
+        return true;
+    }
+
     private async IAsyncEnumerable<DispatchCandidate> Candidates(long now, string? version, string owner,
         IReadOnlySet<string>? jobNames, HashSet<string> blocked, HashSet<string> blockedPartitions, int pending)
     {
@@ -136,7 +148,8 @@ public abstract partial class LibrarianJobStore
                 turns ??= new(StringComparer.Ordinal);
                 if (turns.TryAdd(id, 0)) turns[id] = await _partitionTurns.Get(id);
             }
-            if (turns is null)
+            // Stable ordering by a shared turn preserves the existing queue order.
+            if (turns is null || EqualPartitionTurns(turns))
             {
                 foreach (DispatchCandidate candidate in eligible) yield return candidate;
                 yield break;
