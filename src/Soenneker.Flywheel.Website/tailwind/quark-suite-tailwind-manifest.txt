@@ -67,6 +67,7 @@
 --available-height:
 --available-width:
 --border-radius:
+--chart-delay:{delay}ms
 --comparison-columns:
 --comparison-order:{index}
 --console-height-medium:
@@ -209,12 +210,17 @@ AddQuarkThemeAsScoped
 AddRule
 AdditionalAttributes
 All
+Allow
 Allows
 Alpha
 Alternate
 An
+Animate
+AnimationEnabled
 Anthropic
 Any
+Approve
+Approved
 Apr
 April
 Arabic
@@ -230,6 +236,7 @@ Autosave
 Autosaved
 Autosaving
 Available
+Awaiting
 BL0007
 Backspace
 BeginTitleEdit
@@ -261,6 +268,7 @@ ChartOverlayContext
 ChartSelection
 ChartTooltipContext
 Chat
+Checkpoint
 ChildContent
 Choose
 Class
@@ -288,6 +296,7 @@ ConsoleFormatJson
 ConsoleShowWrapToggle
 ConsoleWrapLines
 ContentAttributes
+Context
 Control+C
 Control+D
 Control+V
@@ -501,6 +510,7 @@ Most
 Move
 Mär
 März
+N0
 Name
 Narrower
 Necessary
@@ -518,10 +528,12 @@ Notifications
 Nov
 November
 NumberedList
+OTP
 Okt
 Oktober
 On
 OnActivated
+OnCancel
 OnClick
 OnFocus
 OnInteraction
@@ -539,6 +551,7 @@ Optional
 Options
 Opus
 Other
+P0
 PDF
 PM
 Page
@@ -581,6 +594,7 @@ Pause
 Personalizes
 Pick
 Placeholder}
+Plan
 Play
 Playback
 Please
@@ -605,6 +619,7 @@ Q3
 QuarkItemList
 Question
 Questionnaire
+Queue
 Queued
 Quick
 RGB
@@ -619,6 +634,7 @@ Reference
 Refresh
 RefreshSuggestions
 Reject
+Rejected
 Reload
 Remembers
 Remove
@@ -629,6 +645,7 @@ Resize
 ResolveValues
 Resource
 Restart
+Restore
 Retry
 Row
 RowAttributes
@@ -712,6 +729,7 @@ Today
 Toggle
 ToggleAttributes
 ToggleMute
+Tool
 Tools
 TooltipAnchorStyle
 TotalRecords
@@ -724,6 +742,7 @@ Type
 Unable
 Underline
 Undo
+Unknown
 Unread
 Up
 UpdateContinuationTokenPaging
@@ -732,6 +751,7 @@ Upload
 Uploading
 Url
 Usage
+Use
 UseVirtualRows
 User
 Validation
@@ -888,6 +908,7 @@ accordion-item
 accordion-trigger
 accordion-trigger-icon
 action
+action?
 actions
 activate
 active
@@ -934,6 +955,9 @@ after:w-[2px]
 after:z-0
 ago
 agosto
+ai-context
+ai-queue
+ai-task
 alert
 alert-action
 alert-description
@@ -956,6 +980,8 @@ allow
 allowed
 allowfullscreen
 allowpaymentrequest
+alpha
+alphanumeric
 already
 alt
 alt+T
@@ -989,12 +1015,15 @@ application/ld+json
 application/octet-stream
 application/pdf
 appointment
+approval
 apr
 aprile
 ar
 are
 args
 aria-
+aria-[current=page]:border-primary
+aria-[current=page]:text-foreground
 aria-[invalid=true]:border-destructive
 aria-[invalid=true]:ring-destructive/20
 aria-[orientation=horizontal]:after:-translate-y-1/2
@@ -1224,6 +1253,7 @@ border-[var(--border)]
 border-[var(--destructive,oklch(0.577_0.245_27.325))]
 border-[var(--series-2,oklch(0.65_0.2_145))]
 border-b
+border-b-2
 border-background
 border-border
 border-border/50
@@ -1279,6 +1309,7 @@ breadcrumb-link
 breadcrumb-list
 breadcrumb-page
 breadcrumb-separator
+break-words
 browsing
 bubble
 bubble-content
@@ -1354,9 +1385,12 @@ chart-scroll-overlay-layer
 chart-scroll-point
 chart-slice
 checkbox
+checkbox-cards
+checkbox-cards-item
 checkbox-group
 checkbox-indicator
 checked
+checkpoint
 citation-carousel-header
 citation-carousel-index
 citation-carousel-next
@@ -1469,6 +1503,7 @@ comparison-chart
 comparison-detail
 comparison-grid
 comparison-heading
+comparison-label
 comparison-legend
 comparison-marker
 comparison-missing
@@ -1486,6 +1521,7 @@ completed
 complex
 component
 component-preview
+confirmation
 connection
 consent
 consent-manager
@@ -1698,6 +1734,7 @@ data-[orientation=vertical]:w-2.5
 data-[orientation=vertical]:w-auto
 data-[orientation=vertical]:w-full
 data-[orientation=vertical]:w-px
+data-[pending-scroll]:invisible
 data-[position=popper]:min-w-(--radix-select-trigger-width)
 data-[position=popper]:w-full
 data-[range-end=true]:bg-primary
@@ -1793,8 +1830,12 @@ data-[size=sm]:w-[24px]
 data-[slot=checkbox-group]:gap-3
 data-[state=active]:bg-background
 data-[state=active]:text-foreground
+data-[state=checked]:bg-accent
+data-[state=checked]:bg-background
 data-[state=checked]:bg-primary
 data-[state=checked]:border-primary
+data-[state=checked]:shadow-sm
+data-[state=checked]:text-foreground
 data-[state=checked]:text-primary-foreground
 data-[state=checked]:translate-x-[calc(100%-2px)]
 data-[state=closed]:animate-accordion-up
@@ -1811,6 +1852,7 @@ data-[state=closed]:zoom-out-95
 data-[state=delayed-open]:animate-in
 data-[state=delayed-open]:fade-in-0
 data-[state=delayed-open]:zoom-in-95
+data-[state=failed]:text-destructive
 data-[state=hidden]:animate-out
 data-[state=hidden]:fade-out
 data-[state=instant-open]:animate-in
@@ -1996,6 +2038,9 @@ data-kanban-column-handle
 data-kanban-item
 data-kanban-item-handle
 data-language
+data-last-anchor-key
+data-list
+data-list-item
 data-loading
 data-max-connections
 data-mobile
@@ -2012,6 +2057,7 @@ data-orientation
 data-palette-data
 data-palette-type
 data-pause-on-hover
+data-pending-scroll
 data-placeholder:text-muted-foreground
 data-placement
 data-port-id
@@ -2023,6 +2069,7 @@ data-quark-theme
 data-readonly
 data-responsive
 data-reverse
+data-scroll-anchor
 data-selectable
 data-selected
 data-shell
@@ -2046,6 +2093,7 @@ data-stick-to-bottom
 data-streaming
 data-target
 data-theme
+data-thread-position
 data-toggle
 data-tone
 data-type
@@ -2139,6 +2187,7 @@ display
 display:
 display:none
 div
+divide-y
 docs-on-this-page
 down
 download
@@ -2236,7 +2285,6 @@ expired
 extend-touch-target
 external
 fa
-fade-in
 fade-in-0
 failed
 false
@@ -3090,6 +3138,7 @@ keys
 label
 language
 large
+last-anchor
 last:mt-0
 last:rounded-r-lg
 lastModified
@@ -3487,6 +3536,7 @@ motion-reduce:transition-none
 moved
 mr-2
 mr-3
+ms-1
 ms-2
 ms-4
 ms-6
@@ -3779,6 +3829,7 @@ place-content-center
 place-items-center
 placeholder
 placeholder:text-muted-foreground
+plan
 playsinline
 plot
 pointer-events-auto
@@ -4042,6 +4093,8 @@ questionnaire-submit
 questionnaire-title
 queued
 radio
+radio-cards
+radio-cards-item
 radio-group
 radio-group-indicator
 radio-group-item
@@ -4221,6 +4274,8 @@ secondary
 seconds
 section
 security
+segmented-control
+segmented-control-item
 select
 select-content
 select-group
@@ -4361,6 +4416,7 @@ slot
 sm
 sm/relaxed
 sm:!max-w-none
+sm:[&>dd]:col-span-2
 sm:block
 sm:border-b-0
 sm:border-e
@@ -4369,7 +4425,9 @@ sm:data-[booking=true]:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,.85fr)]
 sm:flex
 sm:flex-row
 sm:gap-3
+sm:gap-4
 sm:grid-cols-2
+sm:grid-cols-3
 sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2
 sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]
 sm:group-data-[size=default]/alert-dialog-content:place-items-start
@@ -4447,6 +4505,7 @@ stroke-transparent
 stroke:
 strong
 style
+stylesheet
 submit
 success
 successful
@@ -4464,6 +4523,8 @@ switch
 switch-thumb
 system
 tab
+tab-nav
+tab-nav-link
 tabindex
 table
 table-body
@@ -4603,7 +4664,14 @@ toggle
 toggle-group
 toggle-group-item
 token
+tokens
+tool
 toolbar
+toolbar-button
+toolbar-link
+toolbar-separator
+toolbar-toggle-group
+toolbar-toggle-item
 tooltip
 tooltip-content
 tooltip-trigger
@@ -4640,6 +4708,7 @@ tracking-wide
 tracking-widest
 traffic
 transform
+transform-origin:0
 transform:
 transition
 transition-[box-shadow,border-color,opacity]
@@ -4711,6 +4780,7 @@ upload
 uppercase
 url
 us
+usage
 used
 usemap
 user
@@ -4789,6 +4859,7 @@ while
 whitespace-normal
 whitespace-nowrap
 whitespace-pre-line
+whitespace-pre-wrap
 width
 width:
 width:40px
@@ -4822,4 +4893,3 @@ z-40
 z-50
 z-[1]
 zero
-zoom-in-95
