@@ -54,6 +54,6 @@ Monaco, its stylesheet, and its worker are served from the published Quark packa
 
 The document head selects the saved preference or OS preference before loading styles. Quark's theme module then tracks OS and cross-tab preference changes. The site's colors and code editors follow that resolved theme. `ThemedScreenshot` renders a light fallback and a dark `<picture>` source; `theme-images.js` keeps the visible source and full-size link aligned with explicit preferences as well as OS changes.
 
-For each screenshot, `name.png` is light and `name-dark.png` is dark. Capture both at 1600×1050 from the same isolated demo, then copy both into `docs/images/` as well. Do not recolor screenshots: capture the dashboard in each theme.
+For each screenshot, `name.png` is light and `name-dark.png` is dark. Capture both at 1600Ã—1050 from the same isolated demo, then copy both into `docs/images/` as well. Do not recolor screenshots: capture the dashboard in each theme.
 
 To develop against a sibling Quark checkout, export with `pwsh -File scripts/Export-Site.ps1 -UseLocalQuarkProject`. Normal exports and deployment use the published Quark dependency; see the repository README.

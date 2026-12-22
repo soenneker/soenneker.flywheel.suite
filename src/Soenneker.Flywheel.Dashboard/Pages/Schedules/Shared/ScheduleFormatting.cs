@@ -4,7 +4,7 @@ internal static class ScheduleFormatting
 {
     public static string TimeZoneLabel(string timeZoneId, long? dueAt)
     {
-        if (dueAt is null) return "—";
+        if (dueAt is null) return "â€”";
         try
         {
             TimeSpan offset = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId)
