@@ -74,6 +74,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
         var schedulePreparation = new StringBuilder();
         var scheduleRegistrations = new StringBuilder();
         var invoker = new StringBuilder(2048);
+        var documentationBuffer = new StringBuilder(512);
         var scheduleIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < valid.Length; i++)
         {
@@ -117,7 +118,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
                 context.ReportDiagnostic(Diagnostic.Create(_policy, m.Locations.FirstOrDefault(), name));
                 continue;
             }
-            AppendJobDocumentation(sb, m, name);
+            AppendJobDocumentation(sb, m, name, documentationBuffer);
             sb.Append("public static global::Soenneker.Flywheel.Communication.Dtos.JobDefinition<").Append(payload).Append("> @")
               .Append(symbol).Append(" { get; } = new(").Append(literal);
             if (description is not null)
@@ -238,7 +239,7 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
         return null;
     }
 
-    private static void AppendJobDocumentation(StringBuilder source, IMethodSymbol method, string name)
+    private static void AppendJobDocumentation(StringBuilder source, IMethodSymbol method, string name, StringBuilder xml)
     {
         string? documentation = method.GetDocumentationCommentXml();
         if (string.IsNullOrWhiteSpace(documentation))
@@ -276,8 +277,36 @@ public sealed class FlywheelGenerator : IIncrementalGenerator
             new XElement("para", "Payload: ", new XElement("c", method.Parameters[0].Type.ToDisplayString()), "."),
             new XElement("para",
                 "Pass this definition to IJobClient.Enqueue, Schedule, Recurring, or Cron. Use With(payload) to prepare a Chain step."));
-        foreach (string line in (summary.ToString() + "\n" + remarks).Replace("\r\n", "\n").Split('\n'))
-            source.Append("/// ").Append(line).Append('\n');
+        xml.Clear();
+        using (XmlWriter writer = XmlWriter.Create(xml, _documentationSettings))
+        {
+            summary.WriteTo(writer);
+            remarks.WriteTo(writer);
+        }
+        AppendCommentLines(source, xml.ToString());
+    }
+
+    private static readonly XmlWriterSettings _documentationSettings = new()
+    {
+        ConformanceLevel = ConformanceLevel.Fragment,
+        Indent = true,
+        OmitXmlDeclaration = true
+    };
+
+    private static void AppendCommentLines(StringBuilder source, string text)
+    {
+        int start = 0;
+        int end;
+        while ((end = text.IndexOf('\n', start)) >= 0)
+        {
+            int length = end - start;
+            if (length > 0 && text[end - 1] == '\r')
+                length--;
+
+            source.Append("/// ").Append(text, start, length).Append('\n');
+            start = end + 1;
+        }
+        source.Append("/// ").Append(text, start, text.Length - start).Append('\n');
     }
 
     private static bool IsValid(IMethodSymbol m) => !m.IsStatic && !m.IsGenericMethod && !m.IsAbstract &&
