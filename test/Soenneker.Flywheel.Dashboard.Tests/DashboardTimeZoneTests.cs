@@ -54,6 +54,15 @@ public sealed class DashboardTimeZoneTests
     }
 
     [Test]
+    public void MixedTimestampsPreserveSeparatorsPrecisionAndInvalidTextAcrossBufferGrowth()
+    {
+        string padding = new string('x', 300);
+        string message = $"2026-01-01t00:10:01.20  utc+0545 | {padding} | 2026-02-30T01:01:01Z | 2026-07-01 02:00:00.123z";
+        string expected = $"2025-12-31t18:25:01.20 UTC+00:00 | {padding} | 2026-02-30T01:01:01Z | 2026-07-01 02:00:00.123+00:00";
+        Check(LogMessageTimestamps.Convert(message, TimeZoneInfo.Utc) == expected, "Mixed timestamp conversion changed unrelated text.");
+    }
+
+    [Test]
     public void EmbeddedTimestampsLeaveAmbiguousAndInvalidValuesUnchanged()
     {
         const string message = "2026-01-01 02:00:00; 2026-01-01; 1780000000000; 2026-02-30T02:00:00Z; id2026-01-01T02:00:00Z; 2026-01-01T02:00:00+25:00";
