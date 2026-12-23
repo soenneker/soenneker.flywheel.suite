@@ -266,7 +266,7 @@ public sealed class FilesystemJobStoreTests
     public async ValueTask CorruptDatabaseIsRejectedWithoutOverwrite(CancellationToken cancellationToken)
     {
         using var files = new Files();
-        Directory.CreateDirectory(Path.GetDirectoryName(files.Path)!);
+        await _fileUtil.CreateDirectory(Path.GetDirectoryName(files.Path)!, cancellationToken: cancellationToken);
         await using ServiceProvider services = Open(files.Path);
         await services.GetRequiredService<IFileUtil>().Write(files.Path, "not valid json", cancellationToken: cancellationToken);
         bool failed = false;
