@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Soenneker.Flywheel.Communication.Dtos;
+using Soenneker.Asyncs.Semaphores;
 
 namespace Soenneker.Flywheel.Redis;
 
@@ -11,7 +12,7 @@ public sealed class RedisLiveActivityRecorder(RedisJobStore store, ILogger<Redis
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var changed = new SemaphoreSlim(0, 1);
+        var changed = new AsyncSemaphore(0, 1);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         using var watchStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         Task watcher = Watch(changed, watchStop.Token);
@@ -29,7 +30,14 @@ public sealed class RedisLiveActivityRecorder(RedisJobStore store, ILogger<Redis
                 // Keep active samples on a fixed cadence; waiting a full second after
                 // each store call accumulates its latency and skips history buckets.
                 if (active) await timer.WaitForNextTickAsync(stoppingToken);
-                else await changed.WaitAsync(TimeSpan.FromSeconds(15), stoppingToken);
+                else
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    // A notification consumes one permit permanently.
+                    try { _ = await changed.Acquire(timeout.Token); }
+                    catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) { }
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
@@ -40,7 +48,7 @@ public sealed class RedisLiveActivityRecorder(RedisJobStore store, ILogger<Redis
         }
     }
 
-    private async Task Watch(SemaphoreSlim changed, CancellationToken token)
+    private async Task Watch(AsyncSemaphore changed, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {

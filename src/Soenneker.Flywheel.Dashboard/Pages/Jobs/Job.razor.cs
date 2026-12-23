@@ -5,6 +5,7 @@ using System.Net;
 using Microsoft.AspNetCore.Components;
 using Soenneker.Dtos.Results.Operation;
 using Soenneker.Flywheel.Communication.Responses;
+using Soenneker.Asyncs.Semaphores;
 
 namespace Soenneker.Flywheel.Dashboard.Pages.Jobs;
 
@@ -40,7 +41,7 @@ public partial class Job
     [Inject]
     private ActivityTotalsState ConnectionState { get; set; } = null!;
 
-    private readonly SemaphoreSlim _readGate = new(1);
+    private readonly AsyncSemaphore _readGate = new(1);
     private readonly string _signalId = $"flywheel-job-{Guid.NewGuid():N}";
     private JobView? _job;
     private IFlywheelLiveSubscription? _connection;
@@ -70,7 +71,7 @@ public partial class Job
             catch (Exception) { _loading = false; _error = "Could not refresh this execution. Reload the page to reconnect."; }
             return;
         }
-        await _readGate.WaitAsync(CancellationToken);
+        var lease = await _readGate.Acquire(CancellationToken);
         string id = JobId;
         _loading = true;
         try
@@ -94,7 +95,7 @@ public partial class Job
         finally
         {
             _loading = false;
-            _readGate.Release();
+            lease.Dispose();
             if (!IsDisposed && !IsCancellationRequested) await InvokeAsync(StateHasChanged);
         }
     }
@@ -160,7 +161,7 @@ public partial class Job
         if (_connecting is not null) await _connecting;
         if (_connection is not null) await _connection.DisposeAsync();
         ConnectionState.RemoveConnection(_signalId);
-        await _readGate.WaitAsync();
-        _readGate.Release();
+        var lease = await _readGate.Acquire();
+        lease.Dispose();
     }
 }
