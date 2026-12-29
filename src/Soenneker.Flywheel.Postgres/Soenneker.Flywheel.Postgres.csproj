@@ -46,8 +46,8 @@
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="../Soenneker.Flywheel.Core/Soenneker.Flywheel.Core.csproj" />
-        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.58" />
-        <PackageReference Include="Soenneker.Librarian.Postgres" Version="11.0.448" Condition="'$(UseLocalLibrarianProjects)' != 'true'" />
+        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.59" />
+        <PackageReference Include="Soenneker.Librarian.Postgres" Version="11.0.450" Condition="'$(UseLocalLibrarianProjects)' != 'true'" />
         <ProjectReference Include="$(LocalLibrarianRoot)\src\Soenneker.Librarian.Postgres\Soenneker.Librarian.Postgres.csproj" Condition="'$(UseLocalLibrarianProjects)' == 'true'" />
     </ItemGroup>
 </Project>
