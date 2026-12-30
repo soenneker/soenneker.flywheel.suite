@@ -29,10 +29,11 @@ internal sealed partial class RedisStoreReader(string storageNamespace, string k
             local id = entry.key
             if type(id) ~= "string" or #id ~= 32 or not string.match(id, "^%x+$") then return false end
             -- Only the low four bits of the FNV hash select the feed shard.
+            -- Garnet can stringify a numeric shard as 12.0. Feed fields always use integer suffixes.
             local shard = 5
             for i = 1, #id do shard = bit.band(bit.bxor(shard, string.byte(id, i)) * 3, 15) end
             return {shard, {redis.call("HGET", KEYS[k], "json"), redis.call("HGET", KEYS[k+1], "json"),
-                redis.call("HGET", KEYS[k+2], "json"), redis.call("HGET", control, "FEED-" .. shard),
+                redis.call("HGET", KEYS[k+2], "json"), redis.call("HGET", control, string.format("FEED-%d", shard)),
                 redis.call("HGET", KEYS[k+3], "json")}}
         end
         """;
